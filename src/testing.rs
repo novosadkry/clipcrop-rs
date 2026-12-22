@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-use super::probe::{ClipInfo, tool_command, tool_path};
+use super::probe::{ClipInfo, Colour, Seeking, tool_command, tool_path};
 
 /// A plain clip of 10 s at 30 fps that does not exist.
 pub fn clip_info(width: u32, height: u32) -> ClipInfo {
@@ -14,15 +14,31 @@ pub fn clip_info(width: u32, height: u32) -> ClipInfo {
         video_index: 0,
         width,
         height,
+        stored_size: (width, height),
+        stored_crop: None,
         square_pixels: true,
         rotated: false,
         interlaced: false,
         hdr: false,
+        colour: Colour {
+            is_rgb: false,
+            has_alpha: false,
+            has_matrix: true,
+            wrong_matrix: false,
+            has_primaries: true,
+        },
+        decoder: None,
         fps: 30.0,
         duration: 10.0,
         first_frame: 0.0,
+        second_frame: 1.0 / 30.0,
+        last_frame: 10.0 - 1.0 / 30.0,
+        next_to_last_frame: Some(10.0 - 2.0 / 30.0),
         has_audio: true,
-        loose_seek: None,
+        channels: Some("stereo".to_owned()),
+        seeking: Seeking::Exact,
+        time_offset: 0.0,
+        mpv_offset: 0.0,
     }
 }
 

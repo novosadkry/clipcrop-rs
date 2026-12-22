@@ -26,8 +26,8 @@ struct Stage<'a> {
     app: &'a mut App,
     gl: &'a glow::Context,
     context: &'a egui::Context,
-    /// Input for the next frames, one event per frame.
-    input: &'a mut VecDeque<egui::Event>,
+    /// Input for the next frames.
+    input: &'a mut VecDeque<Vec<egui::Event>>,
 }
 
 impl Stage<'_> {
@@ -61,14 +61,23 @@ impl Stage<'_> {
         rect.min + rect.size() * vec2(x, y)
     }
 
+    /// A point in the lower half of the seek bar, where the handles are.
+    fn handle(&self, time: f64) -> Pos2 {
+        let (left, right) = (
+            self.point("seek bar", 0.0, 0.9) + vec2(10.0, 0.0),
+            self.point("seek bar", 1.0, 0.9) - vec2(10.0, 0.0),
+        );
+        left + (right - left) * (time / self.clip().info.duration) as f32
+    }
+
+    /// Queues events, one per frame.
+    fn send(&mut self, events: impl IntoIterator<Item = egui::Event>) {
+        self.input
+            .extend(events.into_iter().map(|event| vec![event]));
+    }
+
     fn drag(&mut self, from: Pos2, to: Pos2) {
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        self.input.extend([
+        self.send([
             egui::Event::PointerMoved(from),
             button(from, true),
             egui::Event::PointerMoved(from + (to - from) / 2.0),
@@ -77,8 +86,15 @@ impl Stage<'_> {
         ]);
     }
 
+    /// Presses and releases the button within one frame.
+    fn click(&mut self, at: Pos2) {
+        self.send([egui::Event::PointerMoved(at)]);
+        self.input
+            .push_back(vec![button(at, true), button(at, false)]);
+    }
+
     fn scroll(&mut self, at: Pos2, lines: f32) {
-        self.input.extend([
+        self.send([
             egui::Event::PointerMoved(at),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Line,
@@ -91,14 +107,26 @@ impl Stage<'_> {
     }
 
     fn press(&mut self, key: Key) {
-        self.input
-            .extend([true, false].map(|pressed| egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }));
+        self.send([key_event(key, true, false), key_event(key, false, false)]);
+    }
+}
+
+fn button(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn key_event(key: Key, pressed: bool, repeat: bool) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat,
+        modifiers: Modifiers::NONE,
     }
 }
 
@@ -107,12 +135,13 @@ struct Driver {
     steps: std::vec::IntoIter<(&'static str, Step)>,
     current: Option<(&'static str, Step)>,
     step_started: Instant,
-    input: VecDeque<egui::Event>,
+    input: VecDeque<Vec<egui::Event>>,
 }
 
 impl eframe::App for Driver {
     fn raw_input_hook(&mut self, _context: &egui::Context, raw: &mut egui::RawInput) {
-        raw.events.extend(self.input.pop_front());
+        raw.events
+            .extend(self.input.pop_front().into_iter().flatten());
     }
 
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
@@ -405,10 +434,55 @@ pub fn run() {
                 && (stage.playback().position - (end - 1.0 / 30.0)).abs() < 0.001
         }),
     );
+    let end_before = Rc::new(Cell::new(0.0));
+    let end = end_before.clone();
     step(
-        "play",
+        "grab the end beside its middle",
+        Box::new(move |stage| {
+            end.set(stage.clip().selection.end);
+            let at = stage.handle(end.get()) + vec2(9.0, 0.0);
+            stage.drag(at, at + vec2(0.5, 0.0));
+            true
+        }),
+    );
+    step(
+        "it does not jump to the pointer",
+        Box::new(move |stage| {
+            assert_eq!(stage.clip().selection.end, end_before.get());
+            stage.is_idle() && stage.clip().time_drag.is_none()
+        }),
+    );
+    // Frames from the end of the selection. The last selected one is shown.
+    for (key, frames) in [
+        (Key::ArrowRight, 0.0),
+        (Key::ArrowRight, 1.0),
+        (Key::ArrowLeft, 0.0),
+        (Key::ArrowLeft, -1.0),
+    ] {
+        step(
+            "press an arrow key",
+            Box::new(move |stage| {
+                stage.press(key);
+                true
+            }),
+        );
+        step(
+            "it shows the next or previous frame",
+            Box::new(move |stage| {
+                let playback = stage.playback();
+                let expected = stage.clip().selection.end + frames / 30.0;
+                stage.is_idle() && playback.paused && (playback.position - expected).abs() < 0.001
+            }),
+        );
+    }
+    step(
+        "play, and hold the key for a while",
         Box::new(|stage| {
-            stage.press(Key::Space);
+            stage.send([
+                key_event(Key::Space, true, false),
+                key_event(Key::Space, true, true),
+                key_event(Key::Space, false, false),
+            ]);
             true
         }),
     );
@@ -417,6 +491,69 @@ pub fn run() {
         Box::new(|stage| {
             let position = stage.playback().position;
             stage.is_idle() && !stage.playback().paused && (0.999..1.1).contains(&position)
+        }),
+    );
+    step(
+        "drag the playhead out of the selection",
+        Box::new(|stage| {
+            let from = stage.point("seek bar", 0.6, 0.1);
+            let to = stage.point("seek bar", 0.2, 0.1);
+            stage.drag(from, to);
+            true
+        }),
+    );
+    step(
+        "it stops there",
+        Box::new(|stage| {
+            let playback = stage.playback();
+            stage.is_idle() && playback.paused && (0.3..0.5).contains(&playback.position)
+        }),
+    );
+    step(
+        "click within one frame",
+        Box::new(|stage| {
+            let at = stage.point("seek bar", 0.8, 0.1);
+            stage.click(at);
+            true
+        }),
+    );
+    step(
+        "the playhead goes there",
+        Box::new(|stage| {
+            let playback = stage.playback();
+            stage.is_idle() && playback.paused && (1.5..1.7).contains(&playback.position)
+        }),
+    );
+
+    // With only the first frame in the loop, mpv would take the clip for a still
+    // picture and seek wrongly from then on.
+    let mut before = None;
+    step(
+        "select only the first frame, then the old part again",
+        Box::new(move |stage| {
+            let clip = stage.app.clip.as_mut().unwrap();
+            let controls = &stage.app.player.controls;
+            let (selection, started) = *before.get_or_insert_with(|| {
+                let before = clip.selection;
+                clip.select(Selection::new(&clip.info).with_end(0.0), controls);
+                controls.seek(0.0, Seek::Exact);
+                (before, Instant::now())
+            });
+            // Time to draw the frame.
+            if started.elapsed() < Duration::from_millis(500) {
+                return false;
+            }
+            clip.select(selection, controls);
+            controls.seek(1.5, Seek::Exact);
+            stage.press(Key::ArrowRight);
+            true
+        }),
+    );
+    step(
+        "seeks and steps are still exact",
+        Box::new(|stage| {
+            let position = stage.playback().position;
+            stage.is_idle() && (position - 1.5 - 1.0 / 30.0).abs() < 0.001
         }),
     );
 
@@ -464,18 +601,26 @@ pub fn run() {
             true
         }),
     );
+    let other = dir.join("two colours.mp4");
     let partial = dir.join("cancelled.partial.mkv");
     let (path, unfinished) = (dir.join("cancelled.mkv"), partial.clone());
     step(
-        "start a slow export",
+        "start a slow export while another file opens",
         Box::new(move |stage| {
             if stage.app.export.is_none() {
+                stage.app.open(std::slice::from_ref(&other));
+                assert!(stage.app.is_opening);
                 let mut job = job(stage);
                 job.settings.set_container(export::Container::Mkv);
                 job.settings.set_codec(export::Codec::Vp9);
                 job.settings.resolution = Resolution::Height(2160);
                 stage.app.start_export(job, path.clone());
+                assert!(!stage.app.is_opening);
             }
+            let notice = stage.app.notice.as_ref().unwrap();
+            assert!(notice.text.contains("was not opened"));
+            // Opening it would have removed the selection.
+            assert!(stage.clip().selection.start > 0.0);
             unfinished.exists()
         }),
     );

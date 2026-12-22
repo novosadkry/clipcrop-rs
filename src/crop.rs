@@ -190,16 +190,17 @@ impl Cropper {
     /// Drags a handle. The opposite side stays where it is.
     pub fn resized(self, handle: Handle, dx: f64, dy: f64) -> Self {
         let Area { x, y, w, h } = self.area;
-        let (frame_w, frame_h) = (f64::from(self.frame.0), f64::from(self.frame.1));
+        let shown = self.crop();
         let min = f64::from(MIN_SIDE);
         // How far each side can grow in the direction of the handle.
-        let room = |side: i8, start: f64, size: f64, frame: f64| match side {
+        let room = |side: i8, start: u32, size: u32, frame: u32| match side {
             1 => frame - start,
             -1 => start + size,
             _ => frame,
         };
-        let max_w = room(handle.x, x, w, frame_w);
-        let max_h = room(handle.y, y, h, frame_h);
+        let most_w = room(handle.x, shown.x, shown.w, self.frame.0);
+        let most_h = room(handle.y, shown.y, shown.h, self.frame.1);
+        let (max_w, max_h) = (f64::from(most_w), f64::from(most_h));
         let wanted_w = w + f64::from(handle.x) * dx;
         let wanted_h = h + f64::from(handle.y) * dy;
 
@@ -216,17 +217,39 @@ impl Cropper {
                 (new_w, new_w / ratio)
             }
         };
-        let place = |side: i8, start: f64, size: f64, new: f64| match side {
-            1 => start,
-            -1 => start + size - new,
-            _ => start + (size - new) / 2.0,
+        let sized = |w: f64, h: f64| Self {
+            area: Area { w, h, ..self.area },
+            ..self
         };
-        self.placed(
-            place(handle.x, x, w, new_w),
-            place(handle.y, y, h, new_h),
-            new_w,
-            new_h,
-        )
+        let mut resized = sized(new_w, new_h);
+        let mut size = resized.crop();
+        // Rounding can make the long side of a locked shape too long. Then take the
+        // next smaller size.
+        while (size.w > most_w || size.h > most_h) && size.w.min(size.h) > MIN_SIDE {
+            let scale = 1.0 - 2.0 / f64::from(size.w.min(size.h));
+            resized = sized(resized.area.w * scale, resized.area.h * scale);
+            size = resized.crop();
+        }
+        if (size.w, size.h) == (shown.w, shown.h) {
+            return self;
+        }
+        // Position and size are rounded one by one, which would make the opposite
+        // side jump. So start from where that side is shown.
+        let place = |side: i8, start: u32, length: u32, size: u32, centred: f64| match side {
+            1 => start.into(),
+            -1 => (start + length).saturating_sub(size).into(),
+            _ => centred,
+        };
+        let (new_w, new_h) = (resized.area.w, resized.area.h);
+        let centred = self.placed(x + (w - new_w) / 2.0, y + (h - new_h) / 2.0, new_w, new_h);
+        Self {
+            area: Area {
+                x: place(handle.x, shown.x, shown.w, size.w, centred.area.x),
+                y: place(handle.y, shown.y, shown.h, size.h, centred.area.y),
+                ..centred.area
+            },
+            ..self
+        }
     }
 
     /// Scales the crop and keeps the point `(px, py)` at the same place inside
@@ -282,12 +305,13 @@ impl Cropper {
 /// The size of the export when the resolution is Auto: the source's size if the
 /// crop has the source's shape, which makes it a zoom, otherwise the crop's.
 pub fn auto_size(crop: Crop, width: u32, height: u32) -> (u32, u32) {
+    let (width, height) = (width & !1, height & !1);
     let ratio = f64::from(width) / f64::from(height);
     let (w, h) = (f64::from(crop.w), f64::from(crop.h));
     // Even rounding may move the ratio by up to 2 px.
     let is_zoom = (w - h * ratio).abs().min((h - w / ratio).abs()) < 2.0;
     if is_zoom {
-        (width & !1, height & !1)
+        (width, height)
     } else {
         (crop.w, crop.h)
     }
@@ -408,6 +432,56 @@ mod tests {
         assert_eq!(resize(1, 1, 9e9, 9e9), crop(250, 250, 750, 750));
         assert_eq!(resize(-1, -1, 9e9, 9e9), crop(734, 734, 16, 16));
         assert_eq!(resize(1, 1, -9e9, -9e9), crop(250, 250, 16, 16));
+    }
+
+    #[test]
+    fn the_side_opposite_a_handle_never_moves() {
+        let edits = [-1e6, -333.3, -41.0, -0.7, 0.0, 0.4, 5.1, 77.7, 555.0, 1e6];
+        for (w, h) in [(1920, 1080), (854, 480), (1080, 1920)] {
+            for (aspect, step) in Aspect::ALL
+                .into_iter()
+                .flat_map(|a| (0..60).map(move |s| (a, s)))
+            {
+                let start = Cropper::new(w, h).with_aspect(aspect).zoomed(
+                    700.0,
+                    300.0,
+                    0.97_f64.powi(step),
+                );
+                for handle in Handle::ALL {
+                    let fixed = |crop: Crop| {
+                        let x = crop.x + if handle.x < 0 { crop.w } else { 0 };
+                        let y = crop.y + if handle.y < 0 { crop.h } else { 0 };
+                        ((handle.x != 0).then_some(x), (handle.y != 0).then_some(y))
+                    };
+                    for (dx, dy) in edits.iter().flat_map(|x| edits.map(|y| (*x, y))) {
+                        let resized = start.resized(handle, dx, dy);
+                        check(resized);
+                        assert_eq!(
+                            fixed(resized.crop()),
+                            fixed(start.crop()),
+                            "{w}x{h} {aspect:?} {step} {handle:?} {dx} {dy}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_handle_changes_nothing() {
+        for (aspect, step) in Aspect::ALL
+            .into_iter()
+            .flat_map(|a| (0..400).map(move |s| (a, s)))
+        {
+            let start = Cropper::new(1920, 1080).with_aspect(aspect).zoomed(
+                700.0,
+                300.0,
+                0.995_f64.powi(step),
+            );
+            for handle in Handle::ALL {
+                assert_eq!(start.resized(handle, 0.0, 0.0).crop(), start.crop());
+            }
+        }
     }
 
     #[test]
@@ -535,6 +609,12 @@ mod tests {
         assert_eq!(auto_size(crop(0, 0, 1080, 1080), 1920, 1080), (1080, 1080));
         assert_eq!(auto_size(crop(0, 0, 1912, 1080), 1920, 1080), (1912, 1080));
         assert_eq!(auto_size(crop(0, 0, 852, 480), 853, 480), (852, 480));
+        // The crop has the shape of the frame without its odd row.
+        let odd = Cropper::new(854, 481);
+        for step in 1..200 {
+            let zoom = odd.zoomed(300.0, 200.0, 0.995_f64.powi(step)).crop();
+            assert_eq!(auto_size(zoom, 854, 481), (854, 480), "{zoom:?}");
+        }
     }
 
     #[test]

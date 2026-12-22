@@ -35,6 +35,8 @@ There is one crop rectangle for the whole clip. Zoom is the same rectangle, not 
 - `x`, `y`, `w`, `h` are even integers and always inside the frame. Minimum size is 16x16.
 - Aspect lock: Free, Source, 16:9, 9:16, 1:1, 4:5. Even rounding may move the ratio by up to 2 px.
 - Reset returns to the full frame.
+- A handle moves only its own side. Even rounding must not move the opposite one, so a locked shape may stop 2 px before the edge of the frame.
+- If the file itself says that a part of the stored picture must not be shown (container crop), that part does not exist for the user: the frame is what is left.
 
 Two views edit the same rectangle:
 
@@ -50,8 +52,9 @@ Wheel zoom keeps the current aspect ratio. The preview updates on the next frame
 
 - Seek bar with in and out handles. `I` and `O` set them at the playhead, Space plays or pauses, the arrow keys step one frame.
 - In is inclusive, out is exclusive. The selection is at least one frame long.
-- Playback loops inside the selection.
-- While the playhead is dragged, seek to keyframes. On release, seek exactly.
+- `I` after the out point moves the out point to the end of the clip, and `O` before the in point moves the in point to its start. Dragged handles stop at each other instead.
+- Playback loops inside the selection. Steps may leave it.
+- While the playhead is dragged, seek to keyframes. On release, seek exactly, and play on only if the playhead is inside the selection.
 
 ### Export settings
 
@@ -70,8 +73,9 @@ Only valid combinations are selectable.
 - **Resolution**: Auto, or a height of 2160, 1440, 1080, 720 or 480 with the width following the crop's aspect ratio. Auto is the source size when the crop has the source's aspect ratio (a zoom), otherwise the crop size. GIF defaults to 480 px wide. For a zoom, the width follows the source's aspect ratio, because even rounding moves the crop's.
 - **FPS**: Source, 60, 30, 24, 15. GIF defaults to 15 and never exceeds 50: it stores a frame's length in 1/100 s, and players slow down a frame that lasts only 1/100 s.
 - **Audio**: the first audio track, with a mute switch.
+- Transparent parts of a clip become black, in the preview and in every format except GIF.
 
-While exporting, show progress, speed, whether the GPU or CPU path is in use, and a Cancel button. Afterwards, offer "Show in folder". Editing is locked during an export.
+While exporting, show progress, speed, whether the GPU or CPU path is in use, and a Cancel button. Afterwards, offer "Show in folder". Editing is locked during an export. A video that is still opening when an export starts is not opened.
 
 ## 3. Architecture
 
@@ -90,13 +94,28 @@ Dependencies, with versions current on 2026-12-22: `eframe` 0.38.1 (feature `glo
 ### Preview
 
 - libmpv renders through its OpenGL render API into a framebuffer texture at the source's display size. egui draws that texture. Result view is the same texture with the crop as its UV rectangle, so an edit never touches the decoder.
-- mpv options: `vo=libmpv`, `hwdec=nvdec,auto-copy`, `keep-open=yes`, `config=no`, `terminal=no`, `aid=1`. Loop with `ab-loop-a` and `ab-loop-b`.
-- More options so that the preview shows what an export contains: `sid=no`, `osd-level=0`, `autoload-files=no`, `load-scripts=no`, `ytdl=no`, and `keepaspect=no` because the texture already has the right shape. `video-timing-offset=0` stops mpv from blocking the UI thread until a frame is due.
+- mpv options: `vo=libmpv`, `hwdec=nvdec,auto-copy`, `keep-open=yes`, `config=no`, `terminal=no`. Loop with `ab-loop-a` and `ab-loop-b`.
+- More options so that the preview shows what an export contains: `sid=no`, `osd-level=0`, `autoload-files=no`, `load-scripts=no`, `ytdl=no`, `ordered-chapters=no`, and `keepaspect=no` because the texture already has the right shape. `video-timing-offset=0` stops mpv from blocking the UI thread until a frame is due.
+- Options for one file, as `loadfile` arguments: `vid` and `aid=1`, because mpv would prefer tracks that the file marks as default, and `video-crop` for a container crop, which mpv applies by itself only in Matroska. For VP8 and VP9 with transparency also `vd=libvpx` or `vd=libvpx-vp9`, because FFmpeg's own decoders drop it, and `hwdec=no`, because mpv ignores `vd` when it decodes on the GPU. mpv 0.38 added an index argument to `loadfile`, so try that form first and then the old one.
+- `audio-fallback-to-null=yes`: without a sound device mpv turns the audio track off. From then on it ignores `vid` and `aid` for the next file if that has other tracks.
+- Black behind transparent pictures is `background=color`, or `alpha=blend` before mpv 0.38.
 - `scale`, `cscale` and `dscale` are `bilinear`. mpv 0.37's default scalers draw black frames at random with Mesa's software renderer, in plain mpv too. The texture has the clip's size, so only chroma is scaled.
 - `nvdec` matters here: mpv's header says direct Windows decoding needs ANGLE, but its CUDA/OpenGL interop only asks for desktop OpenGL 2.1 or newer. **Unverified** inside eframe; confirm that the `hwdec-current` property reads `nvdec`.
 - mpv seeks past the keyframe it needs in MPEG transport and program streams and in FLV, like FFmpeg (trap 3 below). For these files set `hr-seek-demuxer-offset` to 11.
+- `ab-loop-b` is 5 ms before the out point, or 0.4 frames if that is less. A frame after that is the one at the out point with its time rounded, and an export leaves it out too. But it is never before the second frame: with nothing but a frame at 0 in the loop, mpv takes the clip for a still picture and seeks wrongly until the file is opened again. ffprobe reads the time of the second frame, because the first one may stay for long.
+- mpv plays to do a `frame-step`, so `ab-loop-b` must be off for it. Setting `pause` to true drops the steps that are still queued. Do that before a step out of playback too: mpv refuses steps while a clip loads, and would play on.
+- Wait with a step until the last seek or step back is done. Before that mpv drops it, and after a dropped `frame-step` it plays on. A seek during a `frame-step` has the same effect, so set `pause` first.
+- Two steps need an exact seek instead. For mpv 0.38 and newer the clip is over at `ab-loop-b`, also after that is off, until the next seek. So the first step forward from inside the loop seeks to 6 ms after the frame, which shows the next one. At the end of a clip with sound mpv's time is that of the sound, so `frame-back-step` finds the last frame again. Seek to the frame before it instead.
+- ffprobe reads the times of the first two and the last two frames. The average frame rate does not give them when pictures last longer or shorter, and Matroska does not say where a stream ends. `-read_intervals 99999%` reads from the last keyframe on, which takes 20 to 50 ms. Leave out packets with the flag `D`: they are not shown.
+- With sound, mpv's time is about 0.2 s too early after an exact seek to a picture that stays past the end of the loop or clip. Use the target of the seek then, but only if it is more than 6 ms later: the picture may start a little before it.
+- `demuxer-mkv-probe-start-time=no`: otherwise mpv counts a Matroska file from its first cluster, and FFmpeg does not. The preview would be a frame or more off from the export. With the option mpv uses the times in the file, so add the start time that ffprobe reports to every time sent to mpv, and subtract it from every time mpv reports.
+- An exact seek shows the first frame that starts at most 5 ms before its target, an export starts at most 0.4 frames before the in point. Above 80 fps these differ, so seek 5 ms minus 0.4 frames later.
+- If mpv is paused just as a loop starts again, it does not finish the jump and drops a step. Seek to the same place then, and step after that.
+- `playback-restart` also comes after loading a clip. It ends a seek only if a `seek` event came before it.
+- These events do not say which seek they belong to. So send the next seek only after the `seek` event of the last one. Otherwise the end of the first seek is taken for that of the second: the playhead jumps back, and a step after that is lost.
 - mpv's update callback must only request a repaint. It must not call mpv.
 - The thread that renders must not call mpv's client API either, or both can wait for each other (see "Threading" in mpv's `render.h`). One thread sends commands and another reads events.
+- libmpv2 7.0.1 frees the update callback before mpv stops calling it. Replace it with one that does nothing before dropping the `RenderContext`.
 - `RenderContext` borrows the `Mpv` handle. There is one player for the life of the process, so leaking the handle is fine.
 - mpv changes OpenGL state. Render before egui paints, and rebind what egui expects.
 
@@ -105,7 +124,7 @@ Dependencies, with versions current on 2026-12-22: `eframe` 0.38.1 (feature `glo
 - Runs `ffmpeg` as a child process with `-nostdin -progress pipe:1 -nostats`, without a console window on Windows. Pass arguments as a list, never through a shell.
 - Find `ffmpeg` and `ffprobe` next to the executable, then in the `CLIPCROP_FFMPEG_DIR` folder, then on `PATH`. The GPU path needs FFmpeg 8.0 or newer; skip it on older versions. The other paths need 5.1. Development builds have no version number, so compare libavutil's, which is 60 in FFmpeg 8.0.
 - Write to `<name>.partial.<ext>` in the target folder and rename on success. Delete the partial file on cancel or failure, and when the app is closed during an export. If only the rename fails, for example because a player has the old file open, keep the finished file and say where it is.
-- Refuse a target that is the source file (compare canonical paths), also when the partial file would be the source. Delete an old partial file before starting, because it could be a link to the source.
+- Refuse a target that is the source file (compare canonical paths, and on Windows ignore upper and lower case), also when the partial file would be the source. Delete an old partial file before starting, because it could be a link to the source.
 - On failure show the last lines of FFmpeg's stderr.
 
 ## 4. Export rules
@@ -122,7 +141,7 @@ VP9, ProRes and GIF always use the CPU path, since NVENC has no such encoders.
 
 Start on **Full GPU** unless one of these applies:
 
-- The clip has rotation metadata, non-square pixels or interlacing, or needs HDR to SDR conversion: start on **Mixed**.
+- The clip has rotation metadata, non-square pixels, interlacing, a container crop, RGB colours or transparency, or needs HDR to SDR conversion: start on **Mixed**.
 - The output is smaller than the NVENC minimum: start on **CPU**. Use these limits (**measured**, nearest passing size tried): H.264 146x50, HEVC 130x34, AV1 130x66.
 
 If FFmpeg fails before producing any frame, try the next path. If it fails later, report the error. Do not probe for NVIDIA hardware up front; without it the first attempt fails at once and falls through.
@@ -135,55 +154,77 @@ All of them produce a wrong video with no error, so fallback cannot catch them.
 2. **Rotated clips on the full GPU path are cropped in unrotated coordinates** and keep their rotation tag. This is why they start on Mixed.
 
 3. **In MPEG transport and program streams (`.ts`, `.m2ts`, `.mpg`) and in FLV, `-ss` may land after the keyframe it needs**, and everything up to the next one is missing. **Measured** with a keyframe every 2 s: exports started up to 2 s late. Seek 11 s further back, which is more than x264's default distance between keyframes, and cut with filters (see "Commands").
+4. **In AVI, FFmpeg gets every time wrong by the same amount when the video has B-frames**, and seeks to the wrong frame. **Measured**: exports were 1 to 2 frames off. For these files decode from the start of the clip and count from the first frame.
 
 Also always pass `interp_algo=bicubic`. The default picks a poor scaler after a crop (0.88 against 0.96).
 
 ### Commands
 
-`-ss` goes before `-i`, with `-t` as the duration. This is accurate to the frame when re-encoding (**measured**: 2 s at 60 fps gave 120 frames), if the times are right:
+`-ss` goes before `-i`, and `trim=end=LENGTH` and `atrim=end=LENGTH` end the export. Do not use `-t`: it counts from the first frame after `-ss`, which can come much later in a clip with pauses. FFmpeg stops reading just as early with the filters. This is accurate to the frame if the times are right:
 
 - The selection snaps to the clip's own frames. The first one is often not at 0, because the audio starts a little earlier.
-- mpv shows the first frame that starts at most 5 ms before the time it seeks to. So pass `-ss` 5 ms early, or 0.4 frames if that is less, and the export starts with the frame in the preview.
-- FFmpeg counts `-t` from the first frame it finds, not from `-ss`. So it is the end minus that frame's time, less 2 ms or 0.4 frames for rounded timestamps.
+- mpv shows the first frame that starts at most 5 ms before the time it seeks to. So move both ends of the selection 5 ms back, or 0.4 frames if that is less, and the export has the frames of the preview.
 - Leave `-ss` out at the start of the clip. FLV loses its first frames when seeking to 0.
+- FFmpeg 6.1 starts the clock of a Matroska file at its first timestamp when that is negative; later versions start it at 0. Add the difference.
 
 Full GPU:
 
 ```
-ffmpeg -y -nostdin -progress pipe:1 -nostats
-  -hwaccel cuda -hwaccel_output_format cuda -ss IN -t DURATION -i SRC
-  -map 0:v:0 -map 0:a:0?
-  -vf "crop=W:H:X:Y,scale_cuda=OW:OH:interp_algo=bicubic:passthrough=0:format=yuv420p,setsar=1"
-  -fps_mode vfr
+ffmpeg -y -nostdin -v error -progress pipe:1 -nostats
+  -hwaccel cuda -hwaccel_output_format cuda -ss IN -i SRC
+  -map 0:v:0 -map 0:a:0? -map_chapters -1
+  -vf "trim=end=LENGTH,EVEN,crop=W:H:X:Y,scale_cuda=OW:OH:interp_algo=bicubic:passthrough=0:format=yuv420p,setsar=1"
+  -fps_mode vfr -enc_time_base TICK
+  -bsf:v "setts=pts=PTS:dts=LAST_DTS:duration=DURATION_TO_END"
   -c:v h264_nvenc -preset p5 -rc vbr -cq 21 -b:v 0
-  -c:a aac -b:a 192k -movflags +faststart OUT
+  -af atrim=end=LENGTH -c:a aac -aac_coder fast -b:a 192k -movflags +faststart OUT
 ```
 
 - Mixed: drop `-hwaccel_output_format cuda` and use `crop=W:H:X:Y,scale=OW:OH:flags=bicubic,setsar=1`. FFmpeg then applies rotation before the crop.
 - CPU: also drop `-hwaccel cuda` and use the software encoder with `-crf`.
-- FPS: put `fps=N` between the crop and the scale. It works on GPU frames (**measured**).
+- FPS: put `fps=N,trim=end=LENGTH` between the crop and the scale. `fps` works on GPU frames (**measured**). It repeats the last frame for as long as that lasted in the source, hence the second `trim`. Its end is never before the end of the first new frame, or a single selected frame would be lost.
+- `-enc_time_base`: FFmpeg rounds times to the length of an average frame and drops frames that fall together. **Measured**: 234 of 390 frames left from a screen recording. Use a tick of `1 / (fps * max(2, floor(400 / fps)))` seconds instead. That is 2.5 to 3.75 ms, or half a frame above 200 fps, which is short enough for a variable frame rate.
+- `EVEN`, only with the source's own frame rate and not for a GIF: `settb=AVTB,setpts=(round(STARTPTS*TB/TICK)+round((PTS-STARTPTS)*TB/TICK))*TICK/TB`. Matroska and FLV round times to 1 ms. Counted from the first frame they are up to 1 ms off, so the tick has to be longer than 2 ms, and all frames of a clip with a constant frame rate land on the right one. `-enc_time_base` alone counts from 0. **Measured**: a 30 fps clip then had steps of 32, 33 and 35 ms.
+- `setts`: the last frame ends with the selection, also if it lasted longer in the source. In MKV and WebM `LAST_DTS` is `DTS` and `DURATION_TO_END` is `min(DURATION\,LENGTH/TB-PTS)`, called `OWN` below. Without `pts=PTS` the filter would replace the display times.
+- `setts` for MP4 and MOV: these add up durations in the order of the file, where the last packet may be a B-frame that is shown earlier. **Measured**: 0.5 s left of 1.5 s. So the last packet gets the time that is left: `LATE` is `max(DTS\,PTS-STARTPTS+STARTDTS)`, `LAST_DTS` is `if(eq(NEXT_PTS\,NOPTS)\,LATE\,DTS)`, and `DURATION_TO_END` is `0*st(0\,max(ld(0)\,min(PTS+DURATION\,LENGTH/TB)))+if(eq(NEXT_PTS\,NOPTS)\,max(OWN\,ld(0)-STARTPTS+STARTDTS-LATE)\,OWN)`. `LATE` matters when there is a pause near the start or the end of the selection. **Measured** without it: 4.4 s instead of 5.8 s, and a file header that says 7.0 s instead of 5.05 s, which a browser follows.
+- `-map_chapters -1`: chapters of the source would not fit the selection.
 - Non-square pixels: scale to square pixels before the crop, then `setsar=1`.
 - `setsar=1` after the scaler: when even rounding changes the aspect ratio, scalers make the pixels slightly oblong.
 - `-fps_mode vfr`: older versions repeat frames to fill gaps in an MP4.
 - `-map 0:v:N`: cover art can come before the video.
 - `format=yuv420p` is for H.264 and VP9. On the full GPU path leave it out for HEVC and AV1 so 10-bit stays 10-bit. On the other paths give them `format=yuv420p|yuv420p10le|p010le`, which also keeps 10-bit; without it an RGB source, such as a GIF, becomes HEVC that few players can open (**measured** with FFmpeg 6.1).
 - CPU encoders: `libsvtav1 -preset 8`, `libvpx-vp9 -b:v 0 -row-mt 1 -cpu-used 3`, `prores_ks -profile:v 3 -vendor apl0` with `format=yuv422p10le` and `pcm_s16le` audio. The others use their defaults.
-- Opus: add `-af aformat=channel_layouts=7.1|5.1|stereo|mono`. The encoder refuses other layouts, such as the `5.1(side)` of AC-3.
+- Opus: add `aformat=channel_layouts=7.1|5.1|stereo|mono` after `atrim`. The encoder refuses other layouts, such as the `5.1(side)` of AC-3.
+- `-aac_coder fast`: the default coder of FFmpeg 9.1 never finishes some mono sounds with silent gaps. **Measured** at 192k with 48 kHz and at 128k with 32 kHz. `twoloop` can hang too.
+- AAC takes `mono`, `stereo`, `2.1`, `3.0`, `4.0`, `quad`, `5.1`, `5.1(side)` and `7.1(wide)` as they are. For anything else add the same `aformat` as for Opus. The encoder refuses a single left channel, for example. For `downmix`, which is stereo with surround sound mixed in, name only `stereo` in that filter, or FFmpeg makes it mono.
+- VP8 and VP9 with transparency (`alpha_mode` is 1 in the stream's tags): `-c:v libvpx` or `-c:v libvpx-vp9` before `-i` and no `-hwaccel`, because the other decoders drop it.
 - HEVC in MP4 or MOV: add `-tag:v hvc1`.
 - Mute: `-an` in place of the audio options.
-- Files from trap 3: `-copyts -ss IN-11 -i SRC`, no `-t`, and `trim=start=S:end=E,setpts=PTS-(S)/TB` before the crop, with the same as `atrim` and `asetpts` for audio. S and E are IN and OUT, both 5 ms early, plus the timestamp the file starts at.
+- Files from trap 3: `-copyts -ss IN-11 -i SRC` and `trim=start=S:end=E,setpts=PTS-(S)/TB` in place of the first `trim`, with the same as `atrim` and `asetpts` for audio. S and E are the ends of the selection plus the timestamp the file starts at.
+- Files from trap 4: no `-ss`, and `setpts=PTS-STARTPTS` before those filters.
 
 GIF:
 
 ```
--vf "crop=W:H:X:Y,fps=15,scale=OW:OH:flags=lanczos,setsar=1,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer" -an
+-vf "trim=end=LENGTH,crop=W:H:X:Y,fps=15,trim=end=LENGTH,scale=OW:OH:flags=lanczos,setsar=1,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer" -an
 ```
+
+With the source's own frame rate, `settb=1/100,select='isnan(prev_selected_pts)+gte(pts-prev_selected_pts,2)'` takes the place of `fps`: a clip with a low average rate can still have frames that follow too fast for a GIF. It compares times in hundredths of a second, because the file rounds to these. In `setts`, `DURATION_TO_END` is `max(0.02/TB\,OWN)`, so that the last frame is not too short either.
+
+### Colours
+
+Players guess the colour matrix of a file that does not name one from its size: BT.709 from 1280 px wide or 577 px high, otherwise BT.601. FFmpeg always takes BT.601 when it converts such a file to RGB.
+
+- A clip without a matrix gets `setparams=colorspace=` with the guess for the **stored** size of the source, before container crop, pixel aspect and rotation, if it becomes a GIF, has transparency, or if the guess for the export's size is another one. **Measured**: a green of 30, 174, 62 became 42, 196, 65 in a GIF without it.
+- A YUV clip that names the matrix `gbr` counts as one without, and always gets the guess. Players ignore that name, and AV1 and VP9 encoders refuse it.
+- RGB sources: add `:out_color_matrix=bt709:out_range=tv` to `scale` and `setparams=colorspace=bt709` after it.
+- Transparency: `format=gbrap|gbrap10le|gbrap12le,premultiply=inplace=1` before the scale puts the picture on black.
 
 ### HDR
 
 HEVC and AV1 keep HDR. **Measured** for HEVC: 10-bit, PQ and BT.2020 tags survive the full GPU path. Mastering metadata and AV1 are **unverified**.
 
-Other codecs convert to SDR on the Mixed or CPU path. After the crop and scale (ProRes ends with its own format):
+Other codecs convert to SDR on the Mixed or CPU path. `zscale` refuses a clip that does not name its primaries or matrix, so fill in BT.2020 with `setparams` before the crop. For a clip stored as RGB fill in only the primaries. After the crop and scale (ProRes ends with its own format):
 
 ```
 zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p
@@ -199,6 +240,7 @@ video_bps = target_bytes * 8 * 0.97 / duration - audio_bps
 - Keep `maxrate` equal to the bitrate. **Measured** for a 2,000,000 byte target: 1,907,831 bytes, but 2,113,871 with `maxrate` at 1.5x.
 - If the file is still too big, retry once with the bitrate scaled by `target / actual * 0.97`. If that also misses, keep the file and tell the user.
 - Below 100 kbps for video, block the export and suggest a shorter trim.
+- Never ask for more than 100 Mbit/s. A large target for a short clip gives bitrates that encoders refuse.
 
 ### Speed
 
@@ -213,6 +255,15 @@ video_bps = target_bytes * 8 * 0.97 / duration - audio_bps
 Quality was not matched between rows. The first GPU export took 12 s instead of 2.4 s, probably one-time setup, so do not treat a slow start as a hang.
 
 Target: at least 5x for H.264 on the full GPU path on this PC.
+
+### Known limits
+
+- In a clip with a variable frame rate, a dragged handle snaps to the average frame rate. While the out handle is dragged, the preview can be one frame off. The export has the frames that `I`, `O` and the seek bar show. The selection cannot be shorter than an average frame.
+- If only the first picture is selected, or a part of it, the preview also shows the second one. With sound it plays on past the out point until then, and the playhead stays at the start meanwhile.
+- On a picture that stays for long, the right arrow key takes as long as the picture does, because mpv plays up to the next one.
+- Matroska does not say how long a frame lasts. If a pause crosses the out point, the video track ends with the last new frame, and players hold it until the audio ends.
+- AV1 from the CPU does not say how long a frame lasts either. If a pause crosses the out point, the video ends an average frame after the last new one, in MP4 too.
+- Matroska files that play parts of other files (ordered chapters) are shown as the plain file.
 
 ## 5. Release
 
@@ -245,7 +296,7 @@ Finish and commit each before starting the next.
 
 - Every format, the three paths, progress, cancel, target size.
 - **Done when:**
-  - Argument tests cover each container and codec pair, path choice, and both traps above.
+  - Argument tests cover each container and codec pair, path choice, and the traps above.
   - CPU exports of generated clips have the right size, duration and codec, and match a reference crop.
   - Cancel leaves no partial file, and the source file cannot be overwritten.
   - The GPU tests pass on the owner's PC.

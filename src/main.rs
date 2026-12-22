@@ -179,7 +179,9 @@ enum CropDragKind {
 /// A drag in the seek bar.
 struct TimeDrag {
     target: TimeTarget,
-    /// Where the pointer is, in seconds.
+    /// How far the pointer is from the middle of what it dragged.
+    offset: f32,
+    /// Where the target is, in seconds.
     time: f64,
     /// Whether to play on after the drag.
     resume: bool,
@@ -383,6 +385,12 @@ impl App {
         };
         self.notice = None;
         self.saved = None;
+        if self.is_opening {
+            // It would replace the clip that is being exported.
+            self.opening += 1;
+            self.is_opening = false;
+            self.show_error("The other video was not opened because an export started.");
+        }
         let context = self.mailbox.context.clone();
         let control = Arc::new(export::Control::new(move || context.request_repaint()));
         let worker = self.mailbox.spawn({
@@ -401,9 +409,12 @@ impl App {
         if pressed(&OPEN) {
             self.show_open_dialog(frame);
         }
+        // Also copies selected text outside of text fields, such as an error.
+        if pressed(&COPY) {
+            context.send_viewport_cmd(ViewportCommand::RequestCopy);
+        }
         if context.text_edit_focused() {
             for (shortcut, command) in [
-                (COPY, ViewportCommand::RequestCopy),
                 (CUT, ViewportCommand::RequestCut),
                 (PASTE, ViewportCommand::RequestPaste),
             ] {
@@ -424,24 +435,36 @@ impl App {
         if clip.time_drag.is_some() {
             return;
         }
-        if pressed(Key::Space) {
+        // Whether a key arrives only because it is held, or `None` if it does not.
+        let held = |wanted| {
+            context.input_mut(|input| {
+                let is_new = input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == wanted
+                    )
+                });
+                let arrived = input.consume_key(Modifiers::NONE, wanted);
+                arrived.then_some(!is_new)
+            })
+        };
+        if held(Key::Space) == Some(false) {
             clip.toggle_playback(controls);
         }
-        if pressed(Key::ArrowLeft) {
-            controls.step(false);
-        }
-        if pressed(Key::ArrowRight) {
-            controls.step(true);
+        for (key, forward) in [(Key::ArrowLeft, false), (Key::ArrowRight, true)] {
+            if let Some(is_held) = held(key) {
+                controls.step(forward, is_held);
+            }
         }
         let playhead = controls.playback().position;
         if self.export.is_some() {
             return;
         }
         if pressed(Key::I) {
-            clip.select(clip.selection.with_start(playhead), controls);
+            clip.select(clip.selection.starting_at(playhead), controls);
         }
         if pressed(Key::O) {
-            clip.select(clip.selection.with_end(playhead), controls);
+            clip.select(clip.selection.ending_at(playhead), controls);
         }
     }
 
@@ -500,7 +523,7 @@ impl App {
             }
             let dismissed = ui
                 .horizontal_wrapped(|ui| {
-                    let clicked = ui.small_button("✖").on_hover_text("Dismiss").clicked();
+                    let clicked = ui.small_button("×").on_hover_text("Dismiss").clicked();
                     ui.label(text);
                     clicked
                 })
@@ -556,7 +579,7 @@ impl App {
         }
 
         let problem = job.problem();
-        let enabled = problem.is_none() && !self.dialog_open;
+        let enabled = problem.is_none() && !self.dialog_open && !self.is_opening;
         let size = vec2(ui.available_width(), 30.0);
         let button = ui.add_enabled_ui(enabled, |ui| {
             ui.add_sized(size, egui::Button::new("Export…"))
@@ -795,9 +818,9 @@ impl Loaded {
                 let button = ui.add_enabled(!is_locked, egui::Button::new(label));
                 if button.on_hover_text(hint).clicked() {
                     let selection = if start {
-                        selection.with_start(position)
+                        selection.starting_at(position)
                     } else {
-                        selection.with_end(position)
+                        selection.ending_at(position)
                     };
                     self.select(selection, controls);
                 }
@@ -832,28 +855,38 @@ impl Loaded {
             pos2(area.right() - 10.0, area.top() + 16.0),
         );
         let to_x = |time: f64| track.left() + track.width() * (time / duration) as f32;
+        let to_time = |x: f32| {
+            let fraction = f64::from((x - track.left()) / track.width());
+            fraction.clamp(0.0, 1.0) * duration
+        };
 
-        let target_at = |pointer: Pos2| {
+        let target_at = |selection: Selection, pointer: Pos2| {
             let distance = |time| (to_x(time) - pointer.x).abs();
-            let (start, end) = (distance(self.selection.start), distance(self.selection.end));
+            let (start, end) = (distance(selection.start), distance(selection.end));
             if is_locked || pointer.y < track.bottom() || start.min(end) > GRAB_DISTANCE {
                 TimeTarget::Playhead
-            } else if start < end || (start == end && pointer.x < to_x(self.selection.start)) {
+            } else if start < end || (start == end && pointer.x < to_x(selection.start)) {
                 TimeTarget::Start
             } else {
                 TimeTarget::End
             }
         };
         if let Some(pointer) = response.hover_pos()
-            && target_at(pointer) != TimeTarget::Playhead
+            && target_at(self.selection, pointer) != TimeTarget::Playhead
         {
             ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         if response.drag_started()
             && let Some(origin) = ui.input(|input| input.pointer.press_origin())
         {
+            let target = target_at(self.selection, origin);
             self.time_drag = Some(TimeDrag {
-                target: target_at(origin),
+                target,
+                offset: match target {
+                    TimeTarget::Playhead => 0.0,
+                    TimeTarget::Start => origin.x - to_x(self.selection.start),
+                    TimeTarget::End => origin.x - to_x(self.selection.end),
+                },
                 time: f64::NAN,
                 resume: playing,
             });
@@ -861,8 +894,7 @@ impl Loaded {
         }
         if let (Some(drag), Some(pointer)) = (&mut self.time_drag, response.interact_pointer_pos())
         {
-            let fraction = f64::from((pointer.x - track.left()) / track.width());
-            let time = fraction.clamp(0.0, 1.0) * duration;
+            let time = to_time(pointer.x - drag.offset);
             if drag.time != time {
                 drag.time = time;
                 let snapped = self.selection.snap(time);
@@ -871,15 +903,33 @@ impl Loaded {
                     TimeTarget::Start => self.selection = self.selection.with_start(snapped),
                     TimeTarget::End => self.selection = self.selection.with_end(snapped),
                 }
-                controls.seek(self.dragged_time(), Seek::Keyframe);
+                if !response.drag_stopped() {
+                    controls.seek(self.dragged_time(), Seek::Keyframe);
+                }
             }
         }
         if response.drag_stopped() && self.time_drag.is_some() {
             controls.set_loop(self.selection.start, self.selection.end);
-            controls.seek(self.dragged_time(), Seek::Exact);
+            let time = self.dragged_time();
+            controls.seek(time, Seek::Exact);
             if let Some(drag) = self.time_drag.take() {
-                controls.set_paused(!drag.resume);
+                // Playing on from outside of the selection would not loop.
+                controls.set_paused(!drag.resume || !self.selection.contains(time));
             }
+        }
+        // egui sees no drag in a click that is shorter than a frame.
+        let clicked = ui.input(|input| {
+            let is_click = input.pointer.primary_pressed() && input.pointer.primary_released();
+            input.pointer.interact_pos().filter(|_| is_click)
+        });
+        if let Some(pointer) = clicked
+            && self.time_drag.is_none()
+            && response.contains_pointer()
+            && target_at(self.selection, pointer) == TimeTarget::Playhead
+        {
+            let time = to_time(pointer.x);
+            controls.seek(time, Seek::Exact);
+            controls.set_paused(!playing || !self.selection.contains(time));
         }
 
         let painter = ui.painter();
@@ -964,7 +1014,9 @@ impl eframe::App for App {
             egui::Panel::right("export")
                 .resizable(false)
                 .exact_size(250.0)
-                .show(ui, |ui| self.export_panel(ui, frame));
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.export_panel(ui, frame))
+                });
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.preview(ui));
 
