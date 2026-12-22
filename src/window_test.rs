@@ -420,6 +420,66 @@ pub fn run() {
         }),
     );
 
+    // Exporting
+    let target = dir.join("out.mp4");
+    let job = |stage: &Stage<'_>| {
+        let (clip, settings) = (stage.clip(), &stage.app.settings);
+        Job {
+            clip: clip.info.clone(),
+            crop: clip.cropper.crop(),
+            start: clip.selection.start,
+            end: clip.selection.end,
+            settings: settings.clone(),
+        }
+    };
+    let crop_before = Rc::new(Cell::new(None));
+    let crop_during = crop_before.clone();
+    let path = target.clone();
+    step(
+        "export, and try to edit meanwhile",
+        Box::new(move |stage| {
+            crop_before.set(Some(stage.crop()));
+            let job = job(stage);
+            stage.app.start_export(job, path.clone());
+            assert!(stage.app.export.is_some());
+            let at = stage.point("preview", 0.5, 0.5);
+            stage.scroll(at, -8.0);
+            stage.press(Key::O);
+            true
+        }),
+    );
+    let path = target.clone();
+    step(
+        "the edits are ignored and the file is complete",
+        Box::new(move |stage| {
+            if stage.app.export.is_some() {
+                assert_eq!(Some(stage.crop()), crop_during.get());
+                return false;
+            }
+            let saved = stage.app.saved.as_ref().unwrap();
+            assert_eq!(saved.path, path);
+            let info = probe::probe(&path).unwrap();
+            assert_eq!((info.width, info.height), (320, 240));
+            assert!((info.duration - stage.clip().selection.length()).abs() < 0.05);
+            true
+        }),
+    );
+    let partial = dir.join("cancelled.partial.mkv");
+    let (path, unfinished) = (dir.join("cancelled.mkv"), partial.clone());
+    step(
+        "start a slow export",
+        Box::new(move |stage| {
+            if stage.app.export.is_none() {
+                let mut job = job(stage);
+                job.settings.set_container(export::Container::Mkv);
+                job.settings.set_codec(export::Codec::Vp9);
+                job.settings.resolution = Resolution::Height(2160);
+                stage.app.start_export(job, path.clone());
+            }
+            unfinished.exists()
+        }),
+    );
+
     let mut steps = steps.into_iter();
     eframe::run_native(
         "ClipCrop test",
@@ -435,5 +495,10 @@ pub fn run() {
         }),
     )
     .unwrap();
+    // Closing the window stopped the export and removed its file.
+    let names = std::fs::read_dir(&dir).unwrap();
+    let names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+    assert!(target.exists() && !partial.exists(), "{names:?}");
+    assert!(!dir.join("cancelled.mkv").exists(), "{names:?}");
     println!("window test: ok");
 }

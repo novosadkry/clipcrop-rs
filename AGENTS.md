@@ -8,6 +8,7 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 
 - M1: implemented. The owner still has to confirm playback on their PC.
 - M2: done.
+- M3: implemented. The owner still has to run the GPU tests and check the export speed.
 
 Update this section when a milestone is done.
 
@@ -67,6 +68,7 @@ Never report these as working. In your summary, list what the owner must check o
 
 - `scale_cuda` silently ignores the crop unless `passthrough=0` is set. See "Traps" in SPEC.md.
 - Rotated clips must not use the full GPU path. FFmpeg reports success and crops the wrong area.
+- `-ss` loses frames in `.ts`, `.m2ts`, `.mpg` and `.flv`, without an error. See trap 3 in SPEC.md.
 - Crop coordinates are display pixels, not stored pixels, and must be even.
 - eframe must use the `glow` renderer. libmpv's render API cannot draw into wgpu.
 - mpv's update callback may only request a repaint.

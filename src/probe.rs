@@ -32,7 +32,12 @@ pub struct ClipInfo {
     pub fps: f64,
     /// Seconds.
     pub duration: f64,
+    /// When the first frame is shown. Audio may start a little earlier.
+    pub first_frame: f64,
     pub has_audio: bool,
+    /// Set for MPEG transport and program streams and for FLV, where a seek may
+    /// land after the keyframe it needs. Holds the timestamp the file starts at.
+    pub loose_seek: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +50,7 @@ struct Output {
 
 #[derive(Deserialize, Default)]
 struct FormatEntry {
+    format_name: Option<String>,
     duration: Option<String>,
     start_time: Option<String>,
 }
@@ -61,6 +67,7 @@ struct Stream {
     r_frame_rate: Option<String>,
     field_order: Option<String>,
     color_transfer: Option<String>,
+    start_time: Option<String>,
     duration: Option<String>,
     #[serde(default)]
     disposition: Disposition,
@@ -205,6 +212,7 @@ fn parse(path: &Path, json: &[u8]) -> Result<(ClipInfo, f64), String> {
         .next()
         .unwrap_or(25.0);
 
+    let start_time = seconds(&output.format.start_time).unwrap_or(0.0);
     let clip = ClipInfo {
         path: path.to_path_buf(),
         video_index,
@@ -224,9 +232,15 @@ fn parse(path: &Path, json: &[u8]) -> Result<(ClipInfo, f64), String> {
         duration: seconds(&output.format.duration)
             .or_else(|| seconds(&video.duration))
             .unwrap_or(0.0),
+        first_frame: seconds(&video.start_time).map_or(0.0, |time| (time - start_time).max(0.0)),
         has_audio: output.streams.iter().any(|stream| is(stream, "audio")),
+        loose_seek: matches!(
+            output.format.format_name.as_deref(),
+            Some("mpegts" | "mpeg" | "flv")
+        )
+        .then_some(start_time),
     };
-    Ok((clip, seconds(&output.format.start_time).unwrap_or(0.0)))
+    Ok((clip, start_time))
 }
 
 /// Finds the end of the last video packet by reading the whole file.

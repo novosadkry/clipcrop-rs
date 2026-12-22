@@ -5,7 +5,26 @@ use std::{
     process::Command,
 };
 
-use super::probe::{tool_command, tool_path};
+use super::probe::{ClipInfo, tool_command, tool_path};
+
+/// A plain clip of 10 s at 30 fps that does not exist.
+pub fn clip_info(width: u32, height: u32) -> ClipInfo {
+    ClipInfo {
+        path: std::env::temp_dir().join("clip.mp4"),
+        video_index: 0,
+        width,
+        height,
+        square_pixels: true,
+        rotated: false,
+        interlaced: false,
+        hdr: false,
+        fps: 30.0,
+        duration: 10.0,
+        first_frame: 0.0,
+        has_audio: true,
+        loose_seek: None,
+    }
+}
 
 /// An empty folder for one test, under Cargo's build folder.
 pub fn scratch_dir(name: &str) -> PathBuf {
@@ -64,6 +83,12 @@ impl Clip {
         }
     }
 
+    /// Leaves out the tone.
+    pub fn silent(mut self) -> Self {
+        self.audio = false;
+        self
+    }
+
     pub fn seconds(mut self, seconds: f64) -> Self {
         self.seconds = seconds;
         self
@@ -72,6 +97,12 @@ impl Clip {
     /// Replaces the encoder options.
     pub fn output(mut self, args: &[&str]) -> Self {
         self.output = args.iter().map(|arg| (*arg).to_owned()).collect();
+        self
+    }
+
+    /// Adds encoder options.
+    pub fn args(mut self, args: &[&str]) -> Self {
+        self.output.extend(args.iter().map(|arg| (*arg).to_owned()));
         self
     }
 
@@ -96,4 +127,53 @@ impl Clip {
             .arg(&path));
         path
     }
+}
+
+/// What `ffprobe` says about a file.
+pub struct StreamInfo {
+    pub video: serde_json::Value,
+    pub audio_codec: Option<String>,
+    /// Number of video frames, by decoding them.
+    pub frames: u64,
+}
+
+pub fn stream_info(path: &Path) -> StreamInfo {
+    let json = run(tool_command(&tool_path("ffprobe"))
+        .args(["-v", "error", "-count_frames", "-show_streams"])
+        .args(["-of", "json", "-i"])
+        .arg(path));
+    let mut output: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    let mut find = |kind: &str| {
+        let streams = output["streams"].as_array_mut().unwrap();
+        let index = streams.iter().position(|s| s["codec_type"] == kind)?;
+        Some(streams.remove(index))
+    };
+    let video = find("video").unwrap();
+    let audio = find("audio");
+    StreamInfo {
+        frames: video["nb_read_frames"].as_str().unwrap().parse().unwrap(),
+        audio_codec: audio.map(|audio| audio["codec_name"].as_str().unwrap().to_owned()),
+        video,
+    }
+}
+
+/// How similar two videos are, from 0 to 1, comparing frame by frame.
+pub fn ssim(a: &Path, b: &Path) -> f64 {
+    let filter = "[0:v]settb=1/25,setpts=N,format=yuv420p[a];\
+                  [1:v]settb=1/25,setpts=N,format=yuv420p[b];\
+                  [a][b]ssim=stats_file=-";
+    let output = run(ffmpeg().arg("-i").arg(a).arg("-i").arg(b).args([
+        "-filter_complex",
+        filter,
+        "-f",
+        "null",
+        "-",
+    ]));
+    let output = String::from_utf8(output).unwrap();
+    let scores: Vec<f64> = output
+        .lines()
+        .filter_map(|line| line.split("All:").nth(1)?.split(' ').next()?.parse().ok())
+        .collect();
+    assert!(!scores.is_empty(), "{output}");
+    scores.iter().sum::<f64>() / scores.len() as f64
 }

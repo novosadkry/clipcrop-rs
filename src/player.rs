@@ -6,7 +6,6 @@
 
 use std::{
     ffi::{CStr, CString, c_void},
-    path::Path,
     ptr,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
@@ -18,6 +17,8 @@ use libmpv2::{
     events::{Event, PropertyData},
     render::{OpenGLInitParams, RenderContext, RenderParam, RenderParamApiType, mpv_render_update},
 };
+
+use super::probe::ClipInfo;
 
 /// Looks up an OpenGL function by name, as eframe provides it.
 pub type GetProcAddress = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
@@ -57,6 +58,11 @@ pub enum Seek {
     Exact,
 }
 
+/// How much earlier than the target to start decoding in a clip where a seek
+/// may miss the keyframe it needs. Longer than x264's default distance between
+/// keyframes, 250 frames, at 24 fps.
+pub const LOOSE_SEEK_SECONDS: f64 = 11.0;
+
 /// The part of the clip to play and export, in seconds. `end` is exclusive, and
 /// there is always at least one frame inside, or the whole clip if that is
 /// shorter.
@@ -68,16 +74,19 @@ pub struct Selection {
     duration: f64,
     /// Length of a frame.
     frame: f64,
+    /// When the first frame is shown.
+    first_frame: f64,
 }
 
 impl Selection {
     /// Selects the whole clip.
-    pub fn new(duration: f64, fps: f64) -> Self {
+    pub fn new(clip: &ClipInfo) -> Self {
         Self {
             start: 0.0,
-            end: duration,
-            duration,
-            frame: 1.0 / fps,
+            end: clip.duration,
+            duration: clip.duration,
+            frame: 1.0 / clip.fps,
+            first_frame: clip.first_frame,
         }
     }
 
@@ -119,14 +128,15 @@ impl Selection {
         if self.duration - time < self.frame / 2.0 {
             self.duration
         } else {
-            (time / self.frame).round() * self.frame
+            let frames = ((time - self.first_frame) / self.frame).round();
+            (self.first_frame + frames * self.frame).max(0.0)
         }
     }
 }
 
 #[derive(Debug)]
 enum Request {
-    Load(String),
+    Load { path: String, loose_seek: bool },
     Pause(bool),
     Seek(f64, Seek),
     Loop(f64, f64),
@@ -216,13 +226,17 @@ impl Controls {
     }
 
     /// Replaces the clip and plays it.
-    fn load(&self, path: &Path) -> Result<(), String> {
-        let path = path
+    fn load(&self, clip: &ClipInfo) -> Result<(), String> {
+        let path = clip
+            .path
             .to_str()
             .ok_or("mpv cannot open a file whose name is not valid Unicode.")?;
         *lock(&self.playback) = Playback::default();
         self.request(Request::Pause(false));
-        self.request(Request::Load(path.to_owned()));
+        self.request(Request::Load {
+            path: path.to_owned(),
+            loose_seek: clip.loose_seek.is_some(),
+        });
         Ok(())
     }
 
@@ -314,11 +328,10 @@ impl Player {
         self.texture
     }
 
-    /// Replaces the clip and plays it. `width` and `height` are its display
-    /// size. The OpenGL context must be current.
-    pub fn load(&mut self, path: &Path, width: u32, height: u32) -> Result<(), String> {
-        self.resize(width, height)?;
-        self.controls.load(path)
+    /// Replaces the clip and plays it. The OpenGL context must be current.
+    pub fn load(&mut self, clip: &ClipInfo) -> Result<(), String> {
+        self.resize(clip.width, clip.height)?;
+        self.controls.load(clip)
     }
 
     /// Draws a new frame into the texture if there is one. Call it before egui
@@ -465,7 +478,11 @@ fn send_requests(
             }
         }
         let result = match &request {
-            Request::Load(path) => mpv.command("loadfile", &[path, "replace"]),
+            Request::Load { path, loose_seek } => {
+                let early = if *loose_seek { LOOSE_SEEK_SECONDS } else { 0.0 };
+                mpv.set_property("hr-seek-demuxer-offset", early)
+                    .and_then(|()| mpv.command("loadfile", &[path, "replace"]))
+            }
             Request::Pause(paused) => mpv.set_property("pause", *paused),
             Request::Seek(seconds, precision) => {
                 let mode = match precision {
@@ -487,7 +504,7 @@ fn send_requests(
         if let Err(error) = result {
             let mut playback = lock(playback);
             match request {
-                Request::Load(_) => {
+                Request::Load { .. } => {
                     playback.error = Some(format!("mpv cannot open this file: {error}"));
                 }
                 // Refused while a clip loads or at its very end. Nothing moves.
@@ -546,9 +563,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        path::Path,
+        time::{Duration, Instant},
+    };
 
-    use super::super::testing::{Clip, scratch_dir};
+    use super::super::{
+        probe::probe,
+        testing::{Clip, clip_info, scratch_dir},
+    };
     use super::*;
 
     /// mpv without a window or a sound card.
@@ -563,7 +586,7 @@ mod tests {
             .chain([("ao", "null")])
             .collect();
         let (controls, _) = Controls::start(&options, || ()).unwrap();
-        controls.load(clip).unwrap();
+        controls.load(&probe(clip).unwrap()).unwrap();
         wait(&controls, "the clip loads", |playback| playback.loaded);
         controls
     }
@@ -583,13 +606,22 @@ mod tests {
         }
     }
 
+    fn whole_clip(duration: f64, first_frame: f64) -> Selection {
+        Selection::new(&ClipInfo {
+            duration,
+            first_frame,
+            fps: 25.0,
+            ..clip_info(64, 64)
+        })
+    }
+
     fn is_at(seconds: f64) -> impl Fn(&Playback) -> bool {
         move |playback| !playback.seeking && (playback.position - seconds).abs() < 0.002
     }
 
     #[test]
     fn the_selection_holds_at_least_one_frame() {
-        let whole = Selection::new(10.0, 25.0);
+        let whole = whole_clip(10.0, 0.0);
         assert_eq!((whole.start, whole.end, whole.length()), (0.0, 10.0, 10.0));
         let selection = whole.with_start(2.0).with_end(6.0);
         assert_eq!((selection.start, selection.end), (2.0, 6.0));
@@ -597,13 +629,13 @@ mod tests {
         assert_eq!(selection.with_end(1.0).end, 2.0 + 0.04);
         assert_eq!(whole.with_start(-1.0).with_end(99.0), whole);
         // A clip shorter than its frame.
-        let still = Selection::new(0.01, 25.0);
+        let still = whole_clip(0.01, 0.0);
         assert_eq!(still.with_start(1.0).with_end(0.0), still);
     }
 
     #[test]
     fn the_end_of_the_selection_is_exclusive() {
-        let selection = Selection::new(10.0, 25.0).with_start(2.0).with_end(6.0);
+        let selection = whole_clip(10.0, 0.0).with_start(2.0).with_end(6.0);
         assert!(selection.contains(2.0) && selection.contains(5.96));
         assert!(!selection.contains(1.96) && !selection.contains(6.0));
         assert!((selection.last_frame() - 5.96).abs() < 1e-9);
@@ -611,10 +643,14 @@ mod tests {
 
     #[test]
     fn times_snap_to_frames() {
-        let selection = Selection::new(10.01, 25.0);
-        assert!((selection.snap(2.05) - 2.04).abs() < 1e-9);
-        assert!((selection.snap(2.07) - 2.08).abs() < 1e-9);
-        assert_eq!(selection.snap(10.0), 10.01);
+        let clip = whole_clip(10.01, 0.0);
+        assert!((clip.snap(2.05) - 2.04).abs() < 1e-9);
+        assert!((clip.snap(2.07) - 2.08).abs() < 1e-9);
+        assert_eq!(clip.snap(10.0), 10.01);
+        // The first frame is shown a little after the audio starts.
+        let late = whole_clip(10.01, 0.023);
+        assert!((late.snap(2.05) - 2.063).abs() < 1e-9);
+        assert_eq!(late.snap(0.0), 0.0);
     }
 
     #[test]
@@ -632,6 +668,21 @@ mod tests {
         controls.step(false);
         wait(&controls, "another frame back", is_at(1.0 - 1.0 / 30.0));
         assert!(controls.playback().paused);
+    }
+
+    #[test]
+    fn seeks_exactly_in_a_transport_stream() {
+        let dir = scratch_dir("player-seek-ts");
+        let clip = Clip::new(64, 64)
+            .seconds(4.0)
+            .args(&["-g", "60"])
+            .create(&dir, "clip.ts");
+        let first_frame = probe(&clip).unwrap().first_frame;
+        let controls = start(&clip);
+        controls.set_paused(true);
+        // Halfway between two keyframes.
+        controls.seek(first_frame + 1.5, Seek::Exact);
+        wait(&controls, "seek to 1.5 s", is_at(first_frame + 1.5));
     }
 
     #[test]
@@ -677,7 +728,12 @@ mod tests {
         let path = dir.join("broken.mp4");
         std::fs::write(&path, "not a video").unwrap();
         let (controls, _) = Controls::start(&[("vo", "null"), ("ao", "null")], || ()).unwrap();
-        controls.load(&path).unwrap();
+        controls
+            .load(&ClipInfo {
+                path,
+                ..clip_info(64, 64)
+            })
+            .unwrap();
         wait(&controls, "the error", |playback| playback.error.is_some());
         assert!(controls.take_error().is_some());
         assert!(controls.take_error().is_none());

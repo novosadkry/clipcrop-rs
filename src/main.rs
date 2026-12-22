@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod crop;
+mod export;
 mod player;
 mod probe;
 #[cfg(test)]
@@ -14,8 +15,8 @@ pub mod window_test;
 
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
+    sync::{Arc, mpsc},
+    thread::{self, JoinHandle},
 };
 
 use eframe::egui::{
@@ -25,6 +26,7 @@ use eframe::egui::{
 
 use self::{
     crop::{Area, Aspect, Crop, Cropper, Handle, View},
+    export::{Container, Failure, Job, Resolution, Saved, Settings},
     player::{Controls, Player, Seek, Selection},
     probe::ClipInfo,
 };
@@ -89,6 +91,9 @@ enum Message {
     Pasted(Result<Vec<PathBuf>, String>),
     /// A probe finished. Holds the number of the request it answers.
     Probed(u64, Result<ClipInfo, String>),
+    /// The user chose where to save an export, or closed the dialog.
+    Target(Box<Job>, Option<PathBuf>),
+    Exported(Result<Saved, Failure>),
 }
 
 /// Sends messages to the UI thread and wakes it up.
@@ -100,13 +105,13 @@ struct Mailbox {
 
 impl Mailbox {
     /// Runs `work` on its own thread and sends what it returns.
-    fn spawn(&self, work: impl FnOnce() -> Message + Send + 'static) {
+    fn spawn(&self, work: impl FnOnce() -> Message + Send + 'static) -> JoinHandle<()> {
         let mailbox = self.clone();
         thread::spawn(move || {
             // The receiver is gone only when the app is closing.
             let _ = mailbox.sender.send(work());
             mailbox.context.request_repaint();
-        });
+        })
     }
 }
 
@@ -124,6 +129,16 @@ struct App {
     ignored_files: usize,
     notice: Option<Notice>,
     view_mode: ViewMode,
+    settings: Settings,
+    export: Option<Export>,
+    /// The last export since the clip was opened.
+    saved: Option<Saved>,
+}
+
+/// An export that is running.
+struct Export {
+    control: Arc<export::Control>,
+    worker: JoinHandle<()>,
 }
 
 /// The open clip and its edits.
@@ -203,6 +218,9 @@ impl App {
             ignored_files: 0,
             notice: None,
             view_mode: ViewMode::Edit,
+            settings: Settings::default(),
+            export: None,
+            saved: None,
         })
     }
 
@@ -220,6 +238,10 @@ impl App {
         let Some(path) = paths.first().cloned() else {
             return;
         };
+        if self.export.is_some() {
+            self.show_error("Cancel the export or let it finish before you open another video.");
+            return;
+        }
         self.opening += 1;
         self.is_opening = true;
         self.ignored_files = paths.len() - 1;
@@ -276,13 +298,27 @@ impl App {
                 }
             }
             Message::Probed(..) => {}
+            Message::Target(job, path) => {
+                self.dialog_open = false;
+                if let Some(path) = path {
+                    self.start_export(*job, path);
+                }
+            }
+            Message::Exported(result) => {
+                self.export = None;
+                match result {
+                    Ok(saved) => self.saved = Some(saved),
+                    Err(Failure::Cancelled) => {}
+                    Err(Failure::Error(error)) => self.show_error(error),
+                }
+            }
         }
     }
 
     /// Replaces the open clip and starts with no edits.
     fn set_clip(&mut self, clip: ClipInfo) -> Result<(), String> {
-        self.player.load(&clip.path, clip.width, clip.height)?;
-        let selection = Selection::new(clip.duration, clip.fps);
+        self.player.load(&clip)?;
+        let selection = Selection::new(&clip);
         self.player
             .controls
             .set_loop(selection.start, selection.end);
@@ -305,6 +341,7 @@ impl App {
                 "{} - ClipCrop",
                 file_name(&clip.path)
             )));
+        self.saved = None;
         self.clip = Some(Loaded {
             cropper: Cropper::new(clip.width, clip.height),
             selection,
@@ -313,6 +350,46 @@ impl App {
             info: clip,
         });
         Ok(())
+    }
+
+    // Exporting
+
+    fn show_save_dialog(&mut self, job: Job, frame: &eframe::Frame) {
+        if self.dialog_open {
+            return;
+        }
+        self.dialog_open = true;
+        let container = job.settings.container;
+        let stem = job.clip.path.file_stem().unwrap_or_default().display();
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Export")
+            .add_filter(container.label(), &[container.extension()])
+            .set_file_name(format!("{stem} crop.{}", container.extension()))
+            .set_parent(frame);
+        if let Some(folder) = job.clip.path.parent() {
+            dialog = dialog.set_directory(folder);
+        }
+        self.mailbox
+            .spawn(move || Message::Target(Box::new(job), dialog.save_file()));
+    }
+
+    fn start_export(&mut self, job: Job, path: PathBuf) {
+        if self.export.is_some() {
+            return;
+        }
+        let target = match with_extension(path, job.settings.container.extension()) {
+            Ok(target) => target,
+            Err(error) => return self.show_error(error),
+        };
+        self.notice = None;
+        self.saved = None;
+        let context = self.mailbox.context.clone();
+        let control = Arc::new(export::Control::new(move || context.request_repaint()));
+        let worker = self.mailbox.spawn({
+            let control = control.clone();
+            move || Message::Exported(export::run(&job, &target, &control))
+        });
+        self.export = Some(Export { control, worker });
     }
 
     // Input
@@ -357,6 +434,9 @@ impl App {
             controls.step(true);
         }
         let playhead = controls.playback().position;
+        if self.export.is_some() {
+            return;
+        }
         if pressed(Key::I) {
             clip.select(clip.selection.with_start(playhead), controls);
         }
@@ -376,21 +456,24 @@ impl App {
     // Drawing
 
     fn toolbar(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let is_exporting = self.export.is_some();
         ui.horizontal(|ui| {
-            if ui
-                .button("Open…")
-                .on_hover_text("Ctrl+O, or drop a file on the window")
-                .clicked()
-            {
-                self.show_open_dialog(frame);
-            }
-            if ui
-                .button("Paste")
-                .on_hover_text("Ctrl+V. Opens a file copied in Explorer")
-                .clicked()
-            {
-                self.paste_files();
-            }
+            ui.add_enabled_ui(!is_exporting, |ui| {
+                if ui
+                    .button("Open…")
+                    .on_hover_text("Ctrl+O, or drop a file on the window")
+                    .clicked()
+                {
+                    self.show_open_dialog(frame);
+                }
+                if ui
+                    .button("Paste")
+                    .on_hover_text("Ctrl+V. Opens a file copied in Explorer")
+                    .clicked()
+                {
+                    self.paste_files();
+                }
+            });
             if self.is_opening {
                 ui.spinner();
             }
@@ -400,11 +483,12 @@ impl App {
                     ui.selectable_value(&mut self.view_mode, mode, label);
                 }
                 ui.separator();
-                clip.crop_controls(ui);
+                ui.add_enabled_ui(!is_exporting, |ui| clip.crop_controls(ui));
                 let hwdec = self.player.controls.playback().hwdec;
                 if !hwdec.is_empty() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.weak(format!("Decoder: {hwdec}"));
+                        let name = if hwdec == "no" { "software" } else { &hwdec };
+                        ui.weak(format!("Decoder: {name}"));
                     });
                 }
             }
@@ -427,11 +511,87 @@ impl App {
         }
     }
 
+    fn export_panel(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let Some(clip) = &self.clip else {
+            return;
+        };
+        ui.add_space(8.0);
+        ui.heading("Export");
+        ui.add_space(6.0);
+        let job = Job {
+            clip: clip.info.clone(),
+            crop: clip.cropper.crop(),
+            start: clip.selection.start,
+            end: clip.selection.end,
+            settings: self.settings.clone(),
+        };
+        ui.add_enabled_ui(self.export.is_none(), |ui| {
+            export_settings(ui, &mut self.settings, &job);
+        });
+        ui.add_space(10.0);
+
+        if let Some(export) = &self.export {
+            let progress = export.control.progress();
+            let bar = egui::ProgressBar::new(progress.fraction);
+            ui.add(bar.show_percentage());
+            ui.horizontal_wrapped(|ui| {
+                if let Some(route) = progress.route {
+                    ui.label(route.to_string());
+                }
+                if let Some(speed) = progress.speed {
+                    ui.weak(format!("{speed:.1}x real time"));
+                }
+            });
+            if progress.frames == 0 {
+                ui.weak("Starting. This can take a while.");
+            }
+            if progress.second_try {
+                ui.weak("The file was too big. Trying again with a lower bitrate.");
+            }
+            ui.add_space(4.0);
+            if ui.button("Cancel").clicked() {
+                export.control.cancel();
+            }
+            return;
+        }
+
+        let problem = job.problem();
+        let enabled = problem.is_none() && !self.dialog_open;
+        let size = vec2(ui.available_width(), 30.0);
+        let button = ui.add_enabled_ui(enabled, |ui| {
+            ui.add_sized(size, egui::Button::new("Export…"))
+        });
+        if button.inner.clicked() {
+            self.show_save_dialog(job, frame);
+        }
+        if let Some(problem) = problem {
+            ui.colored_label(ERROR, problem);
+        }
+        if let Some(saved) = &self.saved {
+            ui.add_space(10.0);
+            ui.label(format!("Saved {}", file_name(&saved.path)))
+                .on_hover_text(saved.path.display().to_string());
+            let megabytes = saved.bytes as f64 / 1e6;
+            ui.weak(format!("{megabytes:.2} MB, made on the {}", saved.route));
+            if let Some(warning) = &saved.warning {
+                ui.colored_label(ERROR, warning);
+            }
+            if ui.button("Show in folder").clicked()
+                && let Err(error) = show_in_folder(&saved.path)
+            {
+                self.show_error(format!("Could not open the folder: {error}"));
+            }
+        }
+    }
+
     fn preview(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, Color32::from_gray(12));
         match &mut self.clip {
-            Some(clip) => clip.preview(ui, area, self.texture, self.view_mode),
+            Some(clip) => {
+                let is_locked = self.export.is_some();
+                clip.preview(ui, area, self.texture, self.view_mode, is_locked);
+            }
             None => {
                 ui.painter().text(
                     area.center(),
@@ -490,7 +650,14 @@ impl Loaded {
 
     // Preview
 
-    fn preview(&mut self, ui: &mut Ui, area: Rect, texture: egui::TextureId, mode: ViewMode) {
+    fn preview(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        texture: egui::TextureId,
+        mode: ViewMode,
+        is_locked: bool,
+    ) {
         let response = ui.interact(area, egui::Id::unique("preview"), egui::Sense::drag());
         // Room for the handles of a box at the edge of the frame.
         let screen = to_area(area.shrink(14.0));
@@ -505,7 +672,11 @@ impl Loaded {
             ViewMode::Edit => View::fit(frame, screen),
             ViewMode::Result => View::fit(cropper.crop().into(), screen),
         };
-        self.edit_crop(ui, &response, view(self.cropper), mode);
+        if is_locked {
+            self.crop_drag = None;
+        } else {
+            self.edit_crop(ui, &response, view(self.cropper), mode);
+        }
 
         // The edit above already shows in this frame.
         let view = view(self.cropper);
@@ -603,7 +774,7 @@ impl Loaded {
 
     // Playback
 
-    fn transport(&mut self, ui: &mut Ui, controls: &Controls) {
+    fn transport(&mut self, ui: &mut Ui, controls: &Controls, is_locked: bool) {
         let playback = controls.playback();
         let duration = self.info.duration;
         let position = match &self.time_drag {
@@ -621,7 +792,8 @@ impl Loaded {
                 ("In", "I. Starts the selection at the playhead", true),
                 ("Out", "O. Ends the selection before the playhead", false),
             ] {
-                if ui.button(label).on_hover_text(hint).clicked() {
+                let button = ui.add_enabled(!is_locked, egui::Button::new(label));
+                if button.on_hover_text(hint).clicked() {
                     let selection = if start {
                         selection.with_start(position)
                     } else {
@@ -638,10 +810,18 @@ impl Loaded {
             }
             ui.weak(format!("Selected: {}", clock(selection.length())));
         });
-        self.seek_bar(ui, controls, position, !playback.paused);
+        self.seek_bar(ui, controls, position, !playback.paused, is_locked);
     }
 
-    fn seek_bar(&mut self, ui: &mut Ui, controls: &Controls, position: f64, playing: bool) {
+    /// With `is_locked`, only the playhead can be dragged.
+    fn seek_bar(
+        &mut self,
+        ui: &mut Ui,
+        controls: &Controls,
+        position: f64,
+        playing: bool,
+        is_locked: bool,
+    ) {
         let (_, area) = ui.allocate_space(vec2(ui.available_width(), 34.0));
         let response = ui.interact(area, egui::Id::unique("seek bar"), egui::Sense::drag());
         let duration = self.info.duration;
@@ -656,7 +836,7 @@ impl Loaded {
         let target_at = |pointer: Pos2| {
             let distance = |time| (to_x(time) - pointer.x).abs();
             let (start, end) = (distance(self.selection.start), distance(self.selection.end));
-            if pointer.y < track.bottom() || start.min(end) > GRAB_DISTANCE {
+            if is_locked || pointer.y < track.bottom() || start.min(end) > GRAB_DISTANCE {
                 TimeTarget::Playhead
             } else if start < end || (start == end && pointer.x < to_x(self.selection.start)) {
                 TimeTarget::Start
@@ -778,9 +958,13 @@ impl eframe::App for App {
         if let Some(clip) = &mut self.clip {
             egui::Panel::bottom("transport").show(ui, |ui| {
                 ui.add_space(4.0);
-                clip.transport(ui, &self.player.controls);
+                clip.transport(ui, &self.player.controls, self.export.is_some());
                 ui.add_space(4.0);
             });
+            egui::Panel::right("export")
+                .resizable(false)
+                .exact_size(250.0)
+                .show(ui, |ui| self.export_panel(ui, frame));
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.preview(ui));
 
@@ -802,8 +986,155 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(export) = self.export.take() {
+            export.control.cancel();
+            // Wait until it has deleted the partial file.
+            let _ = export.worker.join();
+        }
         self.player.shut_down();
     }
+}
+
+/// The controls for everything the user can choose about an export.
+fn export_settings(ui: &mut Ui, settings: &mut Settings, job: &Job) {
+    let choose = |ui: &mut Ui, id: &str, selected: String, options: &mut dyn FnMut(&mut Ui)| {
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(selected)
+            .width(140.0)
+            .show_ui(ui, |ui| options(ui));
+    };
+    egui::Grid::new("export settings")
+        .num_columns(2)
+        .spacing([10.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Format");
+            let mut container = settings.container;
+            choose(ui, "container", container.label().to_owned(), &mut |ui| {
+                for option in Container::ALL {
+                    ui.selectable_value(&mut container, option, option.label());
+                }
+            });
+            settings.set_container(container);
+            ui.end_row();
+
+            ui.label("Codec");
+            let mut codec = settings.codec;
+            choose(ui, "codec", codec.label().to_owned(), &mut |ui| {
+                for &option in container.codecs() {
+                    ui.selectable_value(&mut codec, option, option.label());
+                }
+            });
+            settings.set_codec(codec);
+            ui.end_row();
+
+            if codec.has_target_size() {
+                ui.label("Aim for");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut settings.limit_size, false, "Quality");
+                    ui.selectable_value(&mut settings.limit_size, true, "File size");
+                });
+                ui.end_row();
+            }
+            if codec.has_target_size() && settings.limit_size {
+                ui.label("At most");
+                ui.add(
+                    egui::DragValue::new(&mut settings.megabytes)
+                        .range(0.1..=100_000.0)
+                        .speed(0.1)
+                        .max_decimals(1)
+                        .suffix(" MB"),
+                );
+                ui.end_row();
+            } else if let Some(range) = codec.quality_range() {
+                ui.label("Quality");
+                ui.spacing_mut().slider_width = 90.0;
+                ui.add(egui::Slider::new(&mut settings.quality, range))
+                    .on_hover_text("Lower is better and makes a larger file");
+                ui.end_row();
+            }
+
+            ui.label("Resolution");
+            let name = |resolution| match resolution {
+                Resolution::Auto => "Auto".to_owned(),
+                Resolution::Height(height) => format!("{height}p"),
+                Resolution::Width(width) => format!("{width} px wide"),
+            };
+            let resolution = &mut settings.resolution;
+            choose(ui, "resolution", name(*resolution), &mut |ui| {
+                let gif = (container == Container::Gif).then_some(Resolution::Width(480));
+                let heights = [2160, 1440, 1080, 720, 480].map(Resolution::Height);
+                for option in gif.into_iter().chain([Resolution::Auto]).chain(heights) {
+                    ui.selectable_value(resolution, option, name(option));
+                }
+            });
+            ui.end_row();
+
+            ui.label("Frame rate");
+            let source = format!("Source ({})", (job.clip.fps * 100.0).round() / 100.0);
+            let name = |fps: Option<u32>| fps.map_or(source.clone(), |fps| fps.to_string());
+            choose(ui, "fps", name(settings.fps), &mut |ui| {
+                for option in [None, Some(60), Some(30), Some(24), Some(15)] {
+                    ui.selectable_value(&mut settings.fps, option, name(option));
+                }
+            });
+            ui.end_row();
+
+            if job.clip.has_audio && container != Container::Gif {
+                ui.label("Audio");
+                ui.checkbox(&mut settings.mute, "Mute");
+                ui.end_row();
+            }
+        });
+    let (width, height) = job.output_size();
+    ui.add_space(4.0);
+    ui.weak(format!("{width}x{height}, {}", clock(job.end - job.start)));
+}
+
+/// Makes sure that a path ends in the extension of the container.
+fn with_extension(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
+    let is_right = path
+        .extension()
+        .is_some_and(|existing| existing.eq_ignore_ascii_case(extension));
+    if is_right {
+        return Ok(path);
+    }
+    let mut path = path.into_os_string();
+    path.push(".");
+    path.push(extension);
+    let path = PathBuf::from(path);
+    // The dialog asked about replacing the name without the extension.
+    if path.exists() {
+        return Err(format!(
+            "{} exists already. Export again and choose it, or another name.",
+            file_name(&path)
+        ));
+    }
+    Ok(path)
+}
+
+/// Opens the system's file manager at a file.
+fn show_in_folder(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt as _;
+        let mut command = std::process::Command::new("explorer.exe");
+        // Explorer has its own rules for quotes. A path cannot contain any.
+        let mut argument = std::ffi::OsString::from("/select,\"");
+        argument.push(path);
+        argument.push("\"");
+        command.raw_arg(argument);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(path.parent().unwrap_or(path));
+        command
+    };
+    let mut child = command.spawn()?;
+    // Explorer reports failure even when it works, so the result is ignored.
+    thread::spawn(move || child.wait());
+    Ok(())
 }
 
 fn file_name(path: &Path) -> String {
@@ -929,5 +1260,25 @@ mod tests {
         assert_eq!(clock(62.0045), "1:02.005");
         assert_eq!(clock(59.9999), "1:00.000");
         assert_eq!(clock(3723.5), "1:02:03.500");
+    }
+
+    #[test]
+    fn exports_get_the_extension_of_their_container() {
+        let dir = testing::scratch_dir("extension");
+        let check = |name: &str, expected: &str| {
+            assert_eq!(
+                with_extension(dir.join(name), "mp4"),
+                Ok(dir.join(expected))
+            );
+        };
+        check("a.mp4", "a.mp4");
+        check("a.MP4", "a.MP4");
+        check("a", "a.mp4");
+        check("v1.2", "v1.2.mp4");
+        check("a.mkv", "a.mkv.mp4");
+        // Replacing a file that the user did not choose.
+        std::fs::write(dir.join("b.mp4"), "").unwrap();
+        check("b.mp4", "b.mp4");
+        assert!(with_extension(dir.join("b"), "mp4").is_err());
     }
 }

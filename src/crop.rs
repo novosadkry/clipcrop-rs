@@ -279,6 +279,20 @@ impl Cropper {
     }
 }
 
+/// The size of the export when the resolution is Auto: the source's size if the
+/// crop has the source's shape, which makes it a zoom, otherwise the crop's.
+pub fn auto_size(crop: Crop, width: u32, height: u32) -> (u32, u32) {
+    let ratio = f64::from(width) / f64::from(height);
+    let (w, h) = (f64::from(crop.w), f64::from(crop.h));
+    // Even rounding may move the ratio by up to 2 px.
+    let is_zoom = (w - h * ratio).abs().min((h - w / ratio).abs()) < 2.0;
+    if is_zoom {
+        (width & !1, height & !1)
+    } else {
+        (crop.w, crop.h)
+    }
+}
+
 /// Where a part of the video appears on the screen: centred, and as large as
 /// fits.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -509,6 +523,18 @@ mod tests {
                 check(cropper);
             }
         }
+    }
+
+    #[test]
+    fn auto_size_upscales_a_zoom_only() {
+        let source = Cropper::new(1920, 1080);
+        for factor in [1.0, 0.77, 0.5, 0.123] {
+            let zoom = source.zoomed(400.0, 900.0, factor).crop();
+            assert_eq!(auto_size(zoom, 1920, 1080), (1920, 1080), "{zoom:?}");
+        }
+        assert_eq!(auto_size(crop(0, 0, 1080, 1080), 1920, 1080), (1080, 1080));
+        assert_eq!(auto_size(crop(0, 0, 1912, 1080), 1920, 1080), (1912, 1080));
+        assert_eq!(auto_size(crop(0, 0, 852, 480), 853, 480), (852, 480));
     }
 
     #[test]
