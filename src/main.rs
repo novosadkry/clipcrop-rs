@@ -3,6 +3,7 @@
 // A release build opens no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod crop;
 mod player;
 mod probe;
 #[cfg(test)]
@@ -18,12 +19,13 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Key, KeyboardShortcut, Modifiers, Rect, RichText, Ui,
+    self, Align2, Color32, FontId, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Ui,
     ViewportCommand, pos2, vec2,
 };
 
 use self::{
-    player::{Player, Seek},
+    crop::{Area, Aspect, Crop, Cropper, Handle, View},
+    player::{Controls, Player, Seek, Selection},
     probe::ClipInfo,
 };
 
@@ -33,6 +35,9 @@ const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C)
 const CUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::X);
 
 const ERROR: Color32 = Color32::from_rgb(255, 120, 110);
+const ACCENT: Color32 = Color32::from_rgb(90, 170, 255);
+/// How close the pointer must be to grab a handle, in points.
+const GRAB_DISTANCE: f32 = 10.0;
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "mov", "webm", "avi", "m4v", "ts", "m2ts", "mts", "mpg", "mpeg", "wmv", "flv",
     "ogv", "3gp", "gif",
@@ -110,7 +115,7 @@ struct App {
     texture: egui::TextureId,
     mailbox: Mailbox,
     messages: mpsc::Receiver<Message>,
-    clip: Option<ClipInfo>,
+    clip: Option<Loaded>,
     /// Number of the latest request to open a file. Older ones are ignored.
     opening: u64,
     is_opening: bool,
@@ -118,16 +123,58 @@ struct App {
     /// How many dropped or pasted files the latest request left out.
     ignored_files: usize,
     notice: Option<Notice>,
-    /// The playhead is being dragged.
-    scrub: Option<Scrub>,
+    view_mode: ViewMode,
 }
 
-/// A drag of the playhead.
-struct Scrub {
+/// The open clip and its edits.
+struct Loaded {
+    info: ClipInfo,
+    cropper: Cropper,
+    selection: Selection,
+    crop_drag: Option<CropDrag>,
+    time_drag: Option<TimeDrag>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ViewMode {
+    /// The full frame with the crop box on it.
+    Edit,
+    /// Only the crop.
+    Result,
+}
+
+/// A drag in the preview. Every move is applied to the crop as it was when the
+/// drag began.
+struct CropDrag {
+    start: Cropper,
+    origin: Pos2,
+    kind: CropDragKind,
+}
+
+#[derive(Clone, Copy)]
+enum CropDragKind {
+    /// Moves the box.
+    Move,
+    /// Resizes the box.
+    Resize(Handle),
+    /// Moves the picture under a fixed box.
+    Pan,
+}
+
+/// A drag in the seek bar.
+struct TimeDrag {
+    target: TimeTarget,
     /// Where the pointer is, in seconds.
-    position: f64,
+    time: f64,
     /// Whether to play on after the drag.
     resume: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TimeTarget {
+    Playhead,
+    Start,
+    End,
 }
 
 impl App {
@@ -155,7 +202,7 @@ impl App {
             dialog_open: false,
             ignored_files: 0,
             notice: None,
-            scrub: None,
+            view_mode: ViewMode::Edit,
         })
     }
 
@@ -192,7 +239,7 @@ impl App {
             .add_filter("Videos", VIDEO_EXTENSIONS)
             .add_filter("All files", &["*"])
             .set_parent(frame);
-        if let Some(folder) = self.clip.as_ref().and_then(|clip| clip.path.parent()) {
+        if let Some(folder) = self.clip.as_ref().and_then(|clip| clip.info.path.parent()) {
             dialog = dialog.set_directory(folder);
         }
         self.mailbox
@@ -232,10 +279,13 @@ impl App {
         }
     }
 
+    /// Replaces the open clip and starts with no edits.
     fn set_clip(&mut self, clip: ClipInfo) -> Result<(), String> {
         self.player.load(&clip.path, clip.width, clip.height)?;
-        self.player.controls.set_loop(0.0, clip.duration);
-        self.scrub = None;
+        let selection = Selection::new(clip.duration, clip.fps);
+        self.player
+            .controls
+            .set_loop(selection.start, selection.end);
         if self.ignored_files > 0 {
             self.notice = Some(Notice {
                 text: format!(
@@ -255,7 +305,13 @@ impl App {
                 "{} - ClipCrop",
                 file_name(&clip.path)
             )));
-        self.clip = Some(clip);
+        self.clip = Some(Loaded {
+            cropper: Cropper::new(clip.width, clip.height),
+            selection,
+            crop_drag: None,
+            time_drag: None,
+            info: clip,
+        });
         Ok(())
     }
 
@@ -283,25 +339,30 @@ impl App {
         if pressed(&PASTE) {
             self.paste_files();
         }
-        if self.clip.is_none() {
+        let pressed = |key| context.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+        let Some(clip) = &mut self.clip else {
+            return;
+        };
+        let controls = &self.player.controls;
+        if clip.time_drag.is_some() {
             return;
         }
-        let pressed = |key| context.input_mut(|input| input.consume_key(Modifiers::NONE, key));
         if pressed(Key::Space) {
-            self.toggle_playback();
+            clip.toggle_playback(controls);
         }
         if pressed(Key::ArrowLeft) {
-            self.player.controls.step(false);
+            controls.step(false);
         }
         if pressed(Key::ArrowRight) {
-            self.player.controls.step(true);
+            controls.step(true);
         }
-    }
-
-    fn toggle_playback(&mut self) {
-        self.player
-            .controls
-            .set_paused(!self.player.controls.playback().paused);
+        let playhead = controls.playback().position;
+        if pressed(Key::I) {
+            clip.select(clip.selection.with_start(playhead), controls);
+        }
+        if pressed(Key::O) {
+            clip.select(clip.selection.with_end(playhead), controls);
+        }
     }
 
     fn dropped_files(&mut self, context: &egui::Context) {
@@ -332,11 +393,19 @@ impl App {
             }
             if self.is_opening {
                 ui.spinner();
-            } else if let Some(clip) = &self.clip {
-                ui.label(format!("{}x{}", clip.width, clip.height));
+            }
+            if let Some(clip) = &mut self.clip {
+                ui.separator();
+                for (mode, label) in [(ViewMode::Edit, "Edit"), (ViewMode::Result, "Result")] {
+                    ui.selectable_value(&mut self.view_mode, mode, label);
+                }
+                ui.separator();
+                clip.crop_controls(ui);
                 let hwdec = self.player.controls.playback().hwdec;
                 if !hwdec.is_empty() {
-                    ui.weak(format!("Decoder: {hwdec}"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.weak(format!("Decoder: {hwdec}"));
+                    });
                 }
             }
         });
@@ -358,87 +427,325 @@ impl App {
         }
     }
 
-    fn transport(&mut self, ui: &mut Ui) {
-        let Some(duration) = self.clip.as_ref().map(|clip| clip.duration) else {
-            return;
-        };
-        let playback = self.player.controls.playback();
-        let position = match &self.scrub {
-            Some(scrub) => scrub.position,
-            None => playback.position.min(duration),
-        };
-        ui.horizontal(|ui| {
-            if play_button(ui, playback.paused).clicked() {
-                self.toggle_playback();
-            }
-            ui.monospace(format!("{} / {}", clock(position), clock(duration)));
-        });
-
-        let (area, bar) = ui.allocate_exact_size(
-            vec2(ui.available_width(), 24.0),
-            egui::Sense::click_and_drag(),
-        );
-        let track = area.shrink2(vec2(8.0, 8.0));
-        let to_x = |time: f64| track.left() + track.width() * (time / duration) as f32;
-        let painter = ui.painter();
-        painter.rect_filled(track, 3.0, Color32::from_gray(60));
-        painter.line_segment(
-            [
-                pos2(to_x(position), area.top()),
-                pos2(to_x(position), area.bottom()),
-            ],
-            (2.0, Color32::WHITE),
-        );
-
-        if let Some(pointer) = bar.interact_pointer_pos() {
-            let fraction = f64::from((pointer.x - track.left()) / track.width());
-            let time = fraction.clamp(0.0, 1.0) * duration;
-            if bar.drag_started() {
-                self.player.controls.set_paused(true);
-                self.scrub = Some(Scrub {
-                    position: time,
-                    resume: !playback.paused,
-                });
-            }
-            if let Some(scrub) = &mut self.scrub
-                && scrub.position != time
-            {
-                scrub.position = time;
-                self.player.controls.seek(time, Seek::Keyframe);
-            }
-            if bar.clicked() {
-                self.player.controls.seek(time, Seek::Exact);
-            }
-        }
-        if bar.drag_stopped()
-            && let Some(scrub) = self.scrub.take()
-        {
-            self.player.controls.seek(scrub.position, Seek::Exact);
-            self.player.controls.set_paused(!scrub.resume);
-        }
-    }
-
     fn preview(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, Color32::from_gray(12));
-        let Some(clip) = &self.clip else {
-            ui.painter().text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                "Drop a video here, press Ctrl+O to choose one,\nor copy a file and press Ctrl+V",
-                FontId::proportional(18.0),
-                Color32::GRAY,
-            );
+        match &mut self.clip {
+            Some(clip) => clip.preview(ui, area, self.texture, self.view_mode),
+            None => {
+                ui.painter().text(
+                    area.center(),
+                    Align2::CENTER_CENTER,
+                    "Drop a video here, press Ctrl+O to choose one,\n\
+                     or copy a file and press Ctrl+V",
+                    FontId::proportional(18.0),
+                    Color32::GRAY,
+                );
+            }
+        }
+    }
+}
+
+impl Loaded {
+    fn toggle_playback(&self, controls: &Controls) {
+        let playback = controls.playback();
+        if playback.paused && !self.selection.contains(playback.position) {
+            controls.seek(self.selection.start, Seek::Exact);
+        }
+        controls.set_paused(!playback.paused);
+    }
+
+    /// Changes the selection and keeps playback inside it.
+    fn select(&mut self, selection: Selection, controls: &Controls) {
+        self.selection = selection;
+        controls.set_loop(selection.start, selection.end);
+        let playback = controls.playback();
+        if !playback.paused && !selection.contains(playback.position) {
+            controls.seek(selection.start, Seek::Exact);
+        }
+    }
+
+    fn crop_controls(&mut self, ui: &mut Ui) {
+        for aspect in Aspect::ALL {
+            let button = egui::Button::selectable(self.cropper.aspect() == aspect, aspect.label());
+            if ui
+                .add_enabled(self.cropper.allows(aspect), button)
+                .on_disabled_hover_text("The video is too narrow for this shape.")
+                .clicked()
+            {
+                self.cropper = self.cropper.with_aspect(aspect);
+            }
+        }
+        if ui
+            .button("Reset")
+            .on_hover_text("Back to the full frame")
+            .clicked()
+        {
+            self.cropper = self.cropper.reset();
+        }
+        let Crop { x, y, w, h } = self.cropper.crop();
+        ui.label(format!("{w}x{h}"))
+            .on_hover_text(format!("Left {x}, top {y}"));
+    }
+
+    // Preview
+
+    fn preview(&mut self, ui: &mut Ui, area: Rect, texture: egui::TextureId, mode: ViewMode) {
+        let response = ui.interact(area, egui::Id::unique("preview"), egui::Sense::drag());
+        // Room for the handles of a box at the edge of the frame.
+        let screen = to_area(area.shrink(14.0));
+        let (width, height) = (f64::from(self.info.width), f64::from(self.info.height));
+        let frame = Area {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        };
+        let view = |cropper: Cropper| match mode {
+            ViewMode::Edit => View::fit(frame, screen),
+            ViewMode::Result => View::fit(cropper.crop().into(), screen),
+        };
+        self.edit_crop(ui, &response, view(self.cropper), mode);
+
+        // The edit above already shows in this frame.
+        let view = view(self.cropper);
+        let crop = self.cropper.crop();
+        let shown = match mode {
+            ViewMode::Edit => frame,
+            ViewMode::Result => crop.into(),
+        };
+        let uv = Rect::from_min_size(
+            pos2((shown.x / width) as f32, (shown.y / height) as f32),
+            vec2((shown.w / width) as f32, (shown.h / height) as f32),
+        );
+        let picture = to_rect(view.screen);
+        ui.painter().image(texture, picture, uv, Color32::WHITE);
+        if mode == ViewMode::Edit {
+            draw_crop_box(ui.painter(), picture, crop_on_screen(crop, view));
+        }
+    }
+
+    /// Applies drags and the wheel to the crop.
+    fn edit_crop(&mut self, ui: &Ui, response: &egui::Response, view: View, mode: ViewMode) {
+        let box_on_screen = crop_on_screen(self.cropper.crop(), view);
+        let kind_at = |pointer: Pos2| match mode {
+            ViewMode::Result => Some(CropDragKind::Pan),
+            ViewMode::Edit => handle_at(box_on_screen, pointer)
+                .map(CropDragKind::Resize)
+                .or_else(|| {
+                    box_on_screen
+                        .contains(pointer)
+                        .then_some(CropDragKind::Move)
+                }),
+        };
+
+        if response.drag_started()
+            && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+        {
+            self.crop_drag = kind_at(origin).map(|kind| CropDrag {
+                start: self.cropper,
+                origin,
+                kind,
+            });
+        }
+        if let (Some(drag), Some(pointer)) = (&self.crop_drag, response.interact_pointer_pos()) {
+            let moved = (pointer - drag.origin) / view.scale as f32;
+            let (dx, dy) = (f64::from(moved.x), f64::from(moved.y));
+            self.cropper = match drag.kind {
+                CropDragKind::Move => drag.start.moved(dx, dy),
+                CropDragKind::Resize(handle) => drag.start.resized(handle, dx, dy),
+                CropDragKind::Pan => drag.start.moved(-dx, -dy),
+            };
+        }
+        if !response.dragged() {
+            self.crop_drag = None;
+        }
+
+        let Some(pointer) = response.hover_pos() else {
             return;
         };
-        let size = vec2(clip.width as f32, clip.height as f32);
-        let scale = (area.width() / size.x).min(area.height() / size.y);
-        ui.painter().image(
-            self.texture,
-            Rect::from_center_size(area.center(), size * scale),
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            Color32::WHITE,
+        let kind = match &self.crop_drag {
+            Some(drag) => Some(drag.kind),
+            None => kind_at(pointer),
+        };
+        if let Some(kind) = kind {
+            ui.set_cursor_icon(match kind {
+                CropDragKind::Move => egui::CursorIcon::Move,
+                CropDragKind::Pan if self.crop_drag.is_some() => egui::CursorIcon::Grabbing,
+                CropDragKind::Pan => egui::CursorIcon::Grab,
+                CropDragKind::Resize(handle) => match (handle.x, handle.y) {
+                    (0, _) => egui::CursorIcon::ResizeVertical,
+                    (_, 0) => egui::CursorIcon::ResizeHorizontal,
+                    (x, y) if x == y => egui::CursorIcon::ResizeNwSe,
+                    _ => egui::CursorIcon::ResizeNeSw,
+                },
+            });
+        }
+        // Zooming in the middle of a drag would pull the crop from under it.
+        if self.crop_drag.is_some() {
+            return;
+        }
+        // With Ctrl held, or on a touchpad, egui reports the wheel as a zoom.
+        let wheel = ui.input(|input| {
+            f64::from(input.smooth_scroll_delta().y / 400.0).exp() * f64::from(input.zoom_delta())
+        });
+        if wheel != 1.0 {
+            let (x, y) = view.to_video(pointer.x.into(), pointer.y.into());
+            // Rolling up enlarges what is under the cursor: the box in the edit
+            // view, the picture in the result view.
+            let factor = match mode {
+                ViewMode::Edit => wheel,
+                ViewMode::Result => 1.0 / wheel,
+            };
+            self.cropper = self.cropper.zoomed(x, y, factor);
+        }
+    }
+
+    // Playback
+
+    fn transport(&mut self, ui: &mut Ui, controls: &Controls) {
+        let playback = controls.playback();
+        let duration = self.info.duration;
+        let position = match &self.time_drag {
+            Some(drag) if drag.target == TimeTarget::Playhead => drag.time,
+            _ => playback.position.min(duration),
+        };
+        ui.horizontal(|ui| {
+            if play_button(ui, playback.paused).clicked() {
+                self.toggle_playback(controls);
+            }
+            ui.monospace(format!("{} / {}", clock(position), clock(duration)));
+            ui.separator();
+            let selection = self.selection;
+            for (label, hint, start) in [
+                ("In", "I. Starts the selection at the playhead", true),
+                ("Out", "O. Ends the selection before the playhead", false),
+            ] {
+                if ui.button(label).on_hover_text(hint).clicked() {
+                    let selection = if start {
+                        selection.with_start(position)
+                    } else {
+                        selection.with_end(position)
+                    };
+                    self.select(selection, controls);
+                }
+                let time = if start {
+                    selection.start
+                } else {
+                    selection.end
+                };
+                ui.monospace(clock(time));
+            }
+            ui.weak(format!("Selected: {}", clock(selection.length())));
+        });
+        self.seek_bar(ui, controls, position, !playback.paused);
+    }
+
+    fn seek_bar(&mut self, ui: &mut Ui, controls: &Controls, position: f64, playing: bool) {
+        let (_, area) = ui.allocate_space(vec2(ui.available_width(), 34.0));
+        let response = ui.interact(area, egui::Id::unique("seek bar"), egui::Sense::drag());
+        let duration = self.info.duration;
+        // The playhead is dragged in the upper part, the trim handles in the
+        // lower one, so that all three can be reached when they meet.
+        let track = Rect::from_min_max(
+            area.min + vec2(10.0, 8.0),
+            pos2(area.right() - 10.0, area.top() + 16.0),
         );
+        let to_x = |time: f64| track.left() + track.width() * (time / duration) as f32;
+
+        let target_at = |pointer: Pos2| {
+            let distance = |time| (to_x(time) - pointer.x).abs();
+            let (start, end) = (distance(self.selection.start), distance(self.selection.end));
+            if pointer.y < track.bottom() || start.min(end) > GRAB_DISTANCE {
+                TimeTarget::Playhead
+            } else if start < end || (start == end && pointer.x < to_x(self.selection.start)) {
+                TimeTarget::Start
+            } else {
+                TimeTarget::End
+            }
+        };
+        if let Some(pointer) = response.hover_pos()
+            && target_at(pointer) != TimeTarget::Playhead
+        {
+            ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if response.drag_started()
+            && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+        {
+            self.time_drag = Some(TimeDrag {
+                target: target_at(origin),
+                time: f64::NAN,
+                resume: playing,
+            });
+            controls.set_paused(true);
+        }
+        if let (Some(drag), Some(pointer)) = (&mut self.time_drag, response.interact_pointer_pos())
+        {
+            let fraction = f64::from((pointer.x - track.left()) / track.width());
+            let time = fraction.clamp(0.0, 1.0) * duration;
+            if drag.time != time {
+                drag.time = time;
+                let snapped = self.selection.snap(time);
+                match drag.target {
+                    TimeTarget::Playhead => {}
+                    TimeTarget::Start => self.selection = self.selection.with_start(snapped),
+                    TimeTarget::End => self.selection = self.selection.with_end(snapped),
+                }
+                controls.seek(self.dragged_time(), Seek::Keyframe);
+            }
+        }
+        if response.drag_stopped() && self.time_drag.is_some() {
+            controls.set_loop(self.selection.start, self.selection.end);
+            controls.seek(self.dragged_time(), Seek::Exact);
+            if let Some(drag) = self.time_drag.take() {
+                controls.set_paused(!drag.resume);
+            }
+        }
+
+        let painter = ui.painter();
+        let (start, end) = (to_x(self.selection.start), to_x(self.selection.end));
+        painter.rect_filled(track, 3.0, Color32::from_gray(60));
+        painter.rect_filled(
+            Rect::from_x_y_ranges(start..=end, track.y_range()),
+            0.0,
+            ACCENT.gamma_multiply(0.6),
+        );
+        for (x, side) in [(start, -1.0), (end, 1.0)] {
+            // A flag that points away from the selection.
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(x, track.top()),
+                    pos2(x, area.bottom()),
+                    pos2(x + side * 9.0, area.bottom()),
+                    pos2(x + side * 9.0, track.bottom() + 6.0),
+                    pos2(x + side * 2.0, track.top()),
+                ],
+                ACCENT,
+                egui::Stroke::NONE,
+            ));
+        }
+        let x = to_x(position);
+        painter.line_segment(
+            [pos2(x, area.top()), pos2(x, track.bottom() + 4.0)],
+            (2.0, Color32::WHITE),
+        );
+        painter.circle_filled(pos2(x, area.top() + 4.0), 4.0, Color32::WHITE);
+    }
+
+    /// The time to show while something is dragged in the seek bar.
+    fn dragged_time(&self) -> f64 {
+        match &self.time_drag {
+            Some(TimeDrag {
+                target: TimeTarget::Playhead,
+                time,
+                ..
+            }) => *time,
+            Some(TimeDrag {
+                target: TimeTarget::End,
+                ..
+            }) => self.selection.last_frame(),
+            _ => self.selection.start,
+        }
     }
 }
 
@@ -468,10 +775,10 @@ impl eframe::App for App {
             self.toolbar(ui, frame);
             ui.add_space(4.0);
         });
-        if self.clip.is_some() {
+        if let Some(clip) = &mut self.clip {
             egui::Panel::bottom("transport").show(ui, |ui| {
                 ui.add_space(4.0);
-                self.transport(ui);
+                clip.transport(ui, &self.player.controls);
                 ui.add_space(4.0);
             });
         }
@@ -504,6 +811,77 @@ fn file_name(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .display()
         .to_string()
+}
+
+fn to_area(rect: Rect) -> Area {
+    Area {
+        x: rect.left().into(),
+        y: rect.top().into(),
+        w: rect.width().into(),
+        h: rect.height().into(),
+    }
+}
+
+fn to_rect(area: Area) -> Rect {
+    Rect::from_min_size(
+        pos2(area.x as f32, area.y as f32),
+        vec2(area.w as f32, area.h as f32),
+    )
+}
+
+fn crop_on_screen(crop: Crop, view: View) -> Rect {
+    let (left, top) = view.to_screen(crop.x.into(), crop.y.into());
+    let (right, bottom) = view.to_screen((crop.x + crop.w).into(), (crop.y + crop.h).into());
+    Rect::from_min_max(
+        pos2(left as f32, top as f32),
+        pos2(right as f32, bottom as f32),
+    )
+}
+
+/// Where a handle of the crop box is on the screen.
+fn handle_position(crop: Rect, handle: Handle) -> Pos2 {
+    crop.center() + crop.size() / 2.0 * vec2(handle.x.into(), handle.y.into())
+}
+
+fn handle_at(crop: Rect, pointer: Pos2) -> Option<Handle> {
+    // In a small box the handles must leave some room to grab the box itself.
+    let reach = GRAB_DISTANCE.min(crop.size().min_elem() / 4.0).max(4.0);
+    Handle::ALL.into_iter().find(|&handle| {
+        let offset = pointer - handle_position(crop, handle);
+        offset.x.abs() <= reach && offset.y.abs() <= reach
+    })
+}
+
+/// Dims everything outside the crop and draws the box with its handles.
+fn draw_crop_box(painter: &egui::Painter, frame: Rect, crop: Rect) {
+    let dim = Color32::from_black_alpha(160);
+    for outside in [
+        Rect::from_min_max(frame.min, pos2(frame.right(), crop.top())),
+        Rect::from_min_max(pos2(frame.left(), crop.bottom()), frame.max),
+        Rect::from_min_max(
+            pos2(frame.left(), crop.top()),
+            pos2(crop.left(), crop.bottom()),
+        ),
+        Rect::from_min_max(
+            pos2(crop.right(), crop.top()),
+            pos2(frame.right(), crop.bottom()),
+        ),
+    ] {
+        if outside.is_positive() {
+            painter.rect_filled(outside, 0.0, dim);
+        }
+    }
+    painter.rect_stroke(crop, 0.0, (1.5, Color32::WHITE), egui::StrokeKind::Middle);
+    for handle in Handle::ALL {
+        let square = Rect::from_center_size(handle_position(crop, handle), vec2(8.0, 8.0));
+        painter.rect(
+            square,
+            1.0,
+            Color32::WHITE,
+            (1.0, Color32::BLACK),
+            egui::StrokeKind::Outside,
+        );
+    }
 }
 
 /// A play or pause button. Drawn, because egui's fonts have no pause sign.

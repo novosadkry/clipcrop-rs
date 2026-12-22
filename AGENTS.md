@@ -7,6 +7,7 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 ## Status
 
 - M1: implemented. The owner still has to confirm playback on their PC.
+- M2: done.
 
 Update this section when a milestone is done.
 

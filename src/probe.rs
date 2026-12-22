@@ -9,8 +9,7 @@ use std::{
 
 use serde::Deserialize;
 
-/// The smallest crop, and so the smallest clip that can be opened.
-pub const MIN_SIZE: u32 = 16;
+use super::crop::MIN_SIDE;
 
 /// What the rest of the app needs to know about a clip.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,9 +192,9 @@ fn parse(path: &Path, json: &[u8]) -> Result<(ClipInfo, f64), String> {
     if (rotation.abs() - 90.0).abs() < 1.0 || (rotation.abs() - 270.0).abs() < 1.0 {
         std::mem::swap(&mut width, &mut height);
     }
-    if width < MIN_SIZE || height < MIN_SIZE {
+    if width < MIN_SIDE || height < MIN_SIDE {
         return Err(format!(
-            "{width}x{height} is smaller than {MIN_SIZE}x{MIN_SIZE}."
+            "{width}x{height} is smaller than {MIN_SIDE}x{MIN_SIDE}."
         ));
     }
 

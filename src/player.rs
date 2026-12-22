@@ -57,6 +57,73 @@ pub enum Seek {
     Exact,
 }
 
+/// The part of the clip to play and export, in seconds. `end` is exclusive, and
+/// there is always at least one frame inside, or the whole clip if that is
+/// shorter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Selection {
+    pub start: f64,
+    pub end: f64,
+    /// Length of the clip.
+    duration: f64,
+    /// Length of a frame.
+    frame: f64,
+}
+
+impl Selection {
+    /// Selects the whole clip.
+    pub fn new(duration: f64, fps: f64) -> Self {
+        Self {
+            start: 0.0,
+            end: duration,
+            duration,
+            frame: 1.0 / fps,
+        }
+    }
+
+    pub fn with_start(self, time: f64) -> Self {
+        let latest = (self.end - self.frame).max(0.0);
+        Self {
+            start: time.clamp(0.0, latest),
+            ..self
+        }
+    }
+
+    pub fn with_end(self, time: f64) -> Self {
+        let earliest = (self.start + self.frame).min(self.duration);
+        Self {
+            end: time.clamp(earliest, self.duration),
+            ..self
+        }
+    }
+
+    pub fn length(self) -> f64 {
+        self.end - self.start
+    }
+
+    /// Whether the frame shown at this time is selected.
+    pub fn contains(self, time: f64) -> bool {
+        // Times from mpv are a little inexact.
+        let tolerance = self.frame / 4.0;
+        time >= self.start - tolerance && time < self.end - tolerance
+    }
+
+    /// The time of the last selected frame.
+    pub fn last_frame(self) -> f64 {
+        (self.end - self.frame).max(self.start)
+    }
+
+    /// The start of the frame nearest to `time`. The end of the clip counts,
+    /// so that the selection can reach it.
+    pub fn snap(self, time: f64) -> f64 {
+        if self.duration - time < self.frame / 2.0 {
+            self.duration
+        } else {
+            (time / self.frame).round() * self.frame
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Request {
     Load(String),
@@ -518,6 +585,36 @@ mod tests {
 
     fn is_at(seconds: f64) -> impl Fn(&Playback) -> bool {
         move |playback| !playback.seeking && (playback.position - seconds).abs() < 0.002
+    }
+
+    #[test]
+    fn the_selection_holds_at_least_one_frame() {
+        let whole = Selection::new(10.0, 25.0);
+        assert_eq!((whole.start, whole.end, whole.length()), (0.0, 10.0, 10.0));
+        let selection = whole.with_start(2.0).with_end(6.0);
+        assert_eq!((selection.start, selection.end), (2.0, 6.0));
+        assert_eq!(selection.with_start(8.0).start, 6.0 - 0.04);
+        assert_eq!(selection.with_end(1.0).end, 2.0 + 0.04);
+        assert_eq!(whole.with_start(-1.0).with_end(99.0), whole);
+        // A clip shorter than its frame.
+        let still = Selection::new(0.01, 25.0);
+        assert_eq!(still.with_start(1.0).with_end(0.0), still);
+    }
+
+    #[test]
+    fn the_end_of_the_selection_is_exclusive() {
+        let selection = Selection::new(10.0, 25.0).with_start(2.0).with_end(6.0);
+        assert!(selection.contains(2.0) && selection.contains(5.96));
+        assert!(!selection.contains(1.96) && !selection.contains(6.0));
+        assert!((selection.last_frame() - 5.96).abs() < 1e-9);
+    }
+
+    #[test]
+    fn times_snap_to_frames() {
+        let selection = Selection::new(10.01, 25.0);
+        assert!((selection.snap(2.05) - 2.04).abs() < 1e-9);
+        assert!((selection.snap(2.07) - 2.08).abs() < 1e-9);
+        assert_eq!(selection.snap(10.0), 10.01);
     }
 
     #[test]

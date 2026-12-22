@@ -4,7 +4,12 @@
 //! none. On Windows it needs a graphics driver, so it only runs with
 //! `cargo test --test window -- --ignored`.
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    collections::VecDeque,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use eframe::glow::{self, HasContext as _};
 
@@ -14,16 +19,102 @@ use super::{
 };
 
 /// One step of the script. Runs after every frame until it returns `true`.
-type Step = Box<dyn FnMut(&mut App, &glow::Context) -> bool>;
+type Step = Box<dyn FnMut(&mut Stage<'_>) -> bool>;
+
+/// What a step can look at and do.
+struct Stage<'a> {
+    app: &'a mut App,
+    gl: &'a glow::Context,
+    context: &'a egui::Context,
+    /// Input for the next frames, one event per frame.
+    input: &'a mut VecDeque<egui::Event>,
+}
+
+impl Stage<'_> {
+    fn clip(&self) -> &Loaded {
+        self.app.clip.as_ref().unwrap()
+    }
+
+    fn crop(&self) -> Crop {
+        self.clip().cropper.crop()
+    }
+
+    fn playback(&self) -> player::Playback {
+        self.app.player.controls.playback()
+    }
+
+    /// Whether all input was handled and egui has settled.
+    fn is_idle(&self) -> bool {
+        self.input.is_empty()
+            && self
+                .context
+                .input(|input| input.smooth_scroll_delta().y == 0.0)
+    }
+
+    /// A point inside a widget, given as fractions of its size.
+    fn point(&self, widget: &'static str, x: f32, y: f32) -> Pos2 {
+        let rect = self
+            .context
+            .read_response(egui::Id::unique(widget))
+            .unwrap()
+            .rect;
+        rect.min + rect.size() * vec2(x, y)
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.input.extend([
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(from + (to - from) / 2.0),
+            egui::Event::PointerMoved(to),
+            button(to, false),
+        ]);
+    }
+
+    fn scroll(&mut self, at: Pos2, lines: f32) {
+        self.input.extend([
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, lines),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+
+    fn press(&mut self, key: Key) {
+        self.input
+            .extend([true, false].map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }));
+    }
+}
 
 struct Driver {
     app: App,
     steps: std::vec::IntoIter<(&'static str, Step)>,
     current: Option<(&'static str, Step)>,
     step_started: Instant,
+    input: VecDeque<egui::Event>,
 }
 
 impl eframe::App for Driver {
+    fn raw_input_hook(&mut self, _context: &egui::Context, raw: &mut egui::RawInput) {
+        raw.events.extend(self.input.pop_front());
+    }
+
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         self.app.logic(context, frame);
     }
@@ -35,7 +126,13 @@ impl eframe::App for Driver {
             context.send_viewport_cmd(ViewportCommand::Close);
             return;
         };
-        if step(&mut self.app, frame.gl().unwrap()) {
+        let mut stage = Stage {
+            app: &mut self.app,
+            gl: frame.gl().unwrap(),
+            context,
+            input: &mut self.input,
+        };
+        if step(&mut stage) {
             self.current = self.steps.next();
             self.step_started = Instant::now();
         } else {
@@ -55,8 +152,8 @@ impl eframe::App for Driver {
 }
 
 /// The colour at a point of the video texture, given as fractions of it.
-fn pixel(app: &App, gl: &glow::Context, x: f64, y: f64) -> [u8; 3] {
-    let clip = app.clip.as_ref().unwrap();
+fn pixel(stage: &Stage<'_>, x: f64, y: f64) -> [u8; 3] {
+    let (gl, clip) = (stage.gl, &stage.clip().info);
     let mut pixel = [0; 4];
     // SAFETY: eframe keeps the context current while it draws the UI. The buffer
     // has room for the one pixel that is read, and the framebuffer is unbound
@@ -68,7 +165,7 @@ fn pixel(app: &App, gl: &glow::Context, x: f64, y: f64) -> [u8; 3] {
             glow::READ_FRAMEBUFFER,
             glow::COLOR_ATTACHMENT0,
             glow::TEXTURE_2D,
-            Some(app.player.texture()),
+            Some(stage.app.player.texture()),
             0,
         );
         gl.read_pixels(
@@ -129,49 +226,197 @@ pub fn run() {
     let mut steps: Vec<(&'static str, Step)> = Vec::new();
     let mut step = |name, step: Step| steps.push((name, step));
 
-    step("open two files", {
-        let paths = [two_colours.clone(), text.clone()];
-        Box::new(move |app, _| {
-            app.open(&paths);
+    // Opening files
+    let paths = [two_colours.clone(), text.clone()];
+    step(
+        "open two files",
+        Box::new(move |stage| {
+            stage.app.open(&paths);
             true
-        })
-    });
+        }),
+    );
     step(
         "the first one is drawn, top row first",
-        Box::new(|app, gl| {
-            app.player.controls.playback().loaded
-                && is_close(pixel(app, gl, 0.5, 0.25), [254, 0, 0])
-                && is_close(pixel(app, gl, 0.5, 0.75), [0, 0, 254])
+        Box::new(|stage| {
+            stage.app.clip.is_some()
+                && is_close(pixel(stage, 0.5, 0.25), [254, 0, 0])
+                && is_close(pixel(stage, 0.5, 0.75), [0, 0, 254])
         }),
     );
     step(
         "the second file is reported as ignored",
-        Box::new(|app, _| {
-            let notice = app.notice.as_ref().unwrap();
+        Box::new(|stage| {
+            let notice = stage.app.notice.as_ref().unwrap();
             assert!(!notice.is_error && notice.text.contains("ignored"));
             true
         }),
     );
     step(
         "it plays",
-        Box::new(|app, _| app.player.controls.playback().position > 0.2),
+        Box::new(|stage| stage.playback().position > 0.2),
     );
     step(
         "open a file without video",
-        Box::new(move |app, _| {
-            app.open(std::slice::from_ref(&text));
+        Box::new(move |stage| {
+            stage.app.open(std::slice::from_ref(&text));
             true
         }),
     );
     step(
         "the error is shown and the clip stays open",
-        Box::new(move |app, _| {
-            let Some(notice) = &app.notice else {
+        Box::new(move |stage| {
+            let Some(notice) = &stage.app.notice else {
                 return false;
             };
             assert!(notice.is_error && notice.text.contains("notes.txt"));
-            assert_eq!(app.clip.as_ref().unwrap().path, two_colours);
+            assert_eq!(stage.clip().info.path, two_colours);
             true
+        }),
+    );
+
+    // Editing. The clip is 320x240.
+    step(
+        "scroll down over the frame",
+        Box::new(|stage| {
+            assert_eq!(
+                stage.crop(),
+                Crop {
+                    x: 0,
+                    y: 0,
+                    w: 320,
+                    h: 240
+                }
+            );
+            let at = stage.point("preview", 0.5, 0.5);
+            stage.scroll(at, -8.0);
+            true
+        }),
+    );
+    step(
+        "the box shrinks around the cursor",
+        Box::new(|stage| {
+            if !stage.is_idle() {
+                return false;
+            }
+            let Crop { x, y, w, h } = stage.crop();
+            assert!(w < 200 && w.abs_diff(h * 4 / 3) <= 2, "{w}x{h}");
+            assert!((x + w / 2).abs_diff(160) <= 2 && (y + h / 2).abs_diff(120) <= 2);
+            true
+        }),
+    );
+    step(
+        "drag the box to the top left",
+        Box::new(|stage| {
+            let from = stage.point("preview", 0.5, 0.5);
+            let to = stage.point("preview", 0.0, 0.0);
+            stage.drag(from, to);
+            true
+        }),
+    );
+    let size_before = Rc::new(Cell::new((0, 0)));
+    let size = size_before.clone();
+    step(
+        "it stops at the corner",
+        Box::new(move |stage| {
+            let crop = stage.crop();
+            size.set((crop.w, crop.h));
+            stage.is_idle() && (crop.x, crop.y) == (0, 0)
+        }),
+    );
+    let size = size_before.clone();
+    step(
+        "in the result view, dragging left pans right",
+        Box::new(move |stage| {
+            assert_eq!((stage.crop().w, stage.crop().h), size.get());
+            stage.app.view_mode = ViewMode::Result;
+            let from = stage.point("preview", 0.5, 0.5);
+            let to = stage.point("preview", 0.4, 0.5);
+            stage.drag(from, to);
+            true
+        }),
+    );
+    step(
+        "the crop moved right and kept its size",
+        Box::new(move |stage| {
+            let crop = stage.crop();
+            assert_eq!((crop.w, crop.h), size_before.get());
+            stage.is_idle() && crop.x > 0 && crop.y == 0
+        }),
+    );
+    step(
+        "scroll up in the result view",
+        Box::new(|stage| {
+            let at = stage.point("preview", 0.5, 0.5);
+            stage.scroll(at, 4.0);
+            true
+        }),
+    );
+    step(
+        "it zooms in",
+        Box::new(|stage| stage.is_idle() && stage.crop().w < 140),
+    );
+
+    // Trimming. The clip is 2 s long and has 30 fps.
+    step(
+        "drag the playhead",
+        Box::new(|stage| {
+            stage.app.view_mode = ViewMode::Edit;
+            let from = stage.point("seek bar", 0.1, 0.1);
+            let to = stage.point("seek bar", 0.5, 0.1);
+            stage.press(Key::Space);
+            stage.drag(from, to);
+            true
+        }),
+    );
+    step(
+        "it lands on the exact frame and stays paused",
+        Box::new(|stage| {
+            let playback = stage.playback();
+            stage.is_idle() && playback.paused && (playback.position - 1.0).abs() < 0.001
+        }),
+    );
+    step(
+        "start the selection there",
+        Box::new(|stage| {
+            stage.press(Key::I);
+            true
+        }),
+    );
+    step(
+        "drag its end to the left",
+        Box::new(|stage| {
+            if !stage.is_idle() {
+                return false;
+            }
+            assert!((stage.clip().selection.start - 1.0).abs() < 0.001);
+            let from = stage.point("seek bar", 0.995, 0.9);
+            let to = stage.point("seek bar", 0.7, 0.9);
+            stage.drag(from, to);
+            true
+        }),
+    );
+    step(
+        "the end sits on a frame and the last frame is shown",
+        Box::new(|stage| {
+            let end = stage.clip().selection.end;
+            let frames = end * 30.0;
+            (1.3..1.5).contains(&end)
+                && (frames - frames.round()).abs() < 1e-6
+                && (stage.playback().position - (end - 1.0 / 30.0)).abs() < 0.001
+        }),
+    );
+    step(
+        "play",
+        Box::new(|stage| {
+            stage.press(Key::Space);
+            true
+        }),
+    );
+    step(
+        "it loops inside the selection",
+        Box::new(|stage| {
+            let position = stage.playback().position;
+            stage.is_idle() && !stage.playback().paused && (0.999..1.1).contains(&position)
         }),
     );
 
@@ -185,6 +430,7 @@ pub fn run() {
                 current: steps.next(),
                 steps,
                 step_started: Instant::now(),
+                input: VecDeque::new(),
             }))
         }),
     )
