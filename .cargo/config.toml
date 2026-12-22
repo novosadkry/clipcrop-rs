@@ -1,0 +1,4 @@
+# Puts the C runtime into the program. Otherwise it needs vcruntime140.dll,
+# which a fresh Windows does not have.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

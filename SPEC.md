@@ -217,7 +217,9 @@ Target: at least 5x for H.264 on the full GPU path on this PC.
 ## 5. Release
 
 - License: GPL-3.0-or-later, so GPL builds of FFmpeg and mpv can be bundled.
-- A Windows x64 zip with `clipcrop.exe`, `ffmpeg.exe`, `ffprobe.exe`, `libmpv-2.dll`, the licenses, and links to the matching FFmpeg and mpv sources.
+- A Windows x64 zip with `clipcrop.exe`, `ffmpeg.exe`, `ffprobe.exe`, `libmpv-2.dll`, the licenses, and links to the matching FFmpeg and mpv sources. `scripts/package-windows.ps1` builds it.
+- The C runtime is linked statically, because a fresh Windows has no `vcruntime140.dll`.
+- `libmpv-2.dll` needs `vulkan-1.dll`, which graphics drivers install. Without one the app does not start, but it could not draw without a graphics driver either. **Unverified** on graphics cards too old for Vulkan.
 - FFmpeg: BtbN `win64-gpl-9.1` build. libmpv: `mpv-dev-x86_64` from `zhongfly/mpv-winbuild` or `shinchiro/mpv-winbuild-cmake`.
 - Pin versions and SHA-256 sums in one fetch script. BtbN's `latest` files are replaced regularly, so pin a dated build that will stay available.
 - `libmpv2-sys` links a library named `mpv`, so MSVC needs `mpv.lib`. The import library in the mpv-dev archive has the same short format as MSVC's own, so the fetch script only renames it.

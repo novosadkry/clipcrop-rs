@@ -9,6 +9,7 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 - M1: implemented. The owner still has to confirm playback on their PC.
 - M2: done.
 - M3: implemented. The owner still has to run the GPU tests and check the export speed.
+- M4: implemented. The owner still has to try the zip on a PC without FFmpeg and mpv.
 
 Update this section when a milestone is done.
 
@@ -39,6 +40,8 @@ $env:PATH = "$PWD\vendor;$env:PATH"
 ```
 
 `cargo test --test window -- --ignored` runs the window test on Windows. It needs a graphics driver.
+
+`scripts\package-windows.ps1` builds the release zip in `target\package`.
 
 To check that Windows code compiles from Linux: `rustup target add x86_64-pc-windows-msvc`, then `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`.
 
