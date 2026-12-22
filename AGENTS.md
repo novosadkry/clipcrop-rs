@@ -6,7 +6,9 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 
 ## Status
 
-Nothing is implemented yet. Start with milestone M1 and update this section when a milestone is done.
+- M1: implemented. The owner still has to confirm playback on their PC.
+
+Update this section when a milestone is done.
 
 ## Commands
 
@@ -26,6 +28,17 @@ sudo apt-get install -y libmpv-dev ffmpeg xvfb libgl1-mesa-dri libxkbcommon-x11-
 ```
 
 Run tests that open a window with `xvfb-run -a cargo test`. Correct this list if it is incomplete.
+
+Windows needs FFmpeg and libmpv in `vendor`, which must be on `PATH` for `cargo run` and `cargo test`:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\fetch-windows.ps1
+$env:PATH = "$PWD\vendor;$env:PATH"
+```
+
+`cargo test --test window -- --ignored` runs the window test on Windows. It needs a graphics driver.
+
+To check that Windows code compiles from Linux: `rustup target add x86_64-pc-windows-msvc`, then `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`.
 
 ## What the cloud cannot verify
 

@@ -25,7 +25,7 @@ Linux must compile and pass tests, because cloud agents run there. It is not shi
 - Drag and drop a file, a file dialog (Ctrl+O), or Ctrl+V after copying a file in Explorer.
 - Several files dropped at once: open the first and say the rest were ignored.
 - A file without a video stream shows an error and leaves the current clip open.
-- **Unverified:** egui handles Ctrl+V as a text paste, so a copied file may produce no event. If so, add a Paste button that reads the clipboard file list.
+- egui turns Ctrl+V into a text paste and drops it when the clipboard holds only files. So eframe's `clipboard_shortcuts` is off: Ctrl+V arrives as a normal key and reads the clipboard's file list, and a focused text field gets the usual cut, copy and paste. A Paste button does the same as Ctrl+V.
 
 ### Crop and zoom
 
@@ -91,8 +91,11 @@ Dependencies, with versions current on 2026-12-22: `eframe` 0.38.1 (feature `glo
 
 - libmpv renders through its OpenGL render API into a framebuffer texture at the source's display size. egui draws that texture. Result view is the same texture with the crop as its UV rectangle, so an edit never touches the decoder.
 - mpv options: `vo=libmpv`, `hwdec=nvdec,auto-copy`, `keep-open=yes`, `config=no`, `terminal=no`, `aid=1`. Loop with `ab-loop-a` and `ab-loop-b`.
+- More options so that the preview shows what an export contains: `sid=no`, `osd-level=0`, `autoload-files=no`, `load-scripts=no`, `ytdl=no`, and `keepaspect=no` because the texture already has the right shape. `video-timing-offset=0` stops mpv from blocking the UI thread until a frame is due.
+- `scale`, `cscale` and `dscale` are `bilinear`. mpv 0.37's default scalers draw black frames at random with Mesa's software renderer, in plain mpv too. The texture has the clip's size, so only chroma is scaled.
 - `nvdec` matters here: mpv's header says direct Windows decoding needs ANGLE, but its CUDA/OpenGL interop only asks for desktop OpenGL 2.1 or newer. **Unverified** inside eframe; confirm that the `hwdec-current` property reads `nvdec`.
 - mpv's update callback must only request a repaint. It must not call mpv.
+- The thread that renders must not call mpv's client API either, or both can wait for each other (see "Threading" in mpv's `render.h`). One thread sends commands and another reads events.
 - `RenderContext` borrows the `Mpv` handle. There is one player for the life of the process, so leaking the handle is fine.
 - mpv changes OpenGL state. Render before egui paints, and rebind what egui expects.
 
@@ -202,7 +205,8 @@ Target: at least 5x for H.264 on the full GPU path on this PC.
 - A Windows x64 zip with `clipcrop.exe`, `ffmpeg.exe`, `ffprobe.exe`, `libmpv-2.dll`, the licenses, and links to the matching FFmpeg and mpv sources.
 - FFmpeg: BtbN `win64-gpl-9.1` build. libmpv: `mpv-dev-x86_64` from `zhongfly/mpv-winbuild` or `shinchiro/mpv-winbuild-cmake`.
 - Pin versions and SHA-256 sums in one fetch script. BtbN's `latest` files are replaced regularly, so pin a dated build that will stay available.
-- **Unverified:** `libmpv2-sys` links a library named `mpv`, so MSVC needs `mpv.lib`. The mpv-dev archive ships a MinGW import library. Try it renamed to `mpv.lib`; otherwise generate one with `lib /def`.
+- `libmpv2-sys` links a library named `mpv`, so MSVC needs `mpv.lib`. The import library in the mpv-dev archive has the same short format as MSVC's own, so the fetch script only renames it.
+- The fetch script takes libmpv from SourceForge, where shinchiro's builds stay for more than a year. BtbN keeps the last build of each month for two years and other builds for 14 days.
 
 ## 6. Milestones
 

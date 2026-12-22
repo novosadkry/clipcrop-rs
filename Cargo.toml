@@ -1,0 +1,35 @@
+[package]
+name = "clipcrop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Crop, zoom and trim a video clip, with a live preview and fast NVIDIA export"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/novosadkry/clipcrop"
+publish = false
+
+[dependencies]
+arboard = { version = "3.7.0", default-features = false }
+eframe = { version = "0.38.1", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+libmpv2 = "7.0.1"
+rfd = "0.18.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Has its own `main`, because winit must run on the main thread.
+[[test]]
+name = "window"
+harness = false
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+strip = true
