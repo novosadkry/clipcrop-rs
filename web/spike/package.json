@@ -1,0 +1,11 @@
+{
+  "name": "clipcrop-web-spike",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "mediabunny": "1.66.8"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

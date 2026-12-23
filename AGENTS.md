@@ -42,6 +42,16 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch-windows.ps1
 
 `scripts\package-windows.ps1` builds the release zip in `target\package`.
 
+The browser speed test is in `web/spike`. To run it, install FFmpeg and `wasm-bindgen-cli` 0.2.130, then:
+
+```
+rustup target add wasm32-unknown-unknown
+cd web/spike
+npm ci
+node build.mjs
+node test.mjs
+```
+
 To check that Windows code compiles from Linux: `rustup target add x86_64-pc-windows-msvc`, then `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`.
 
 ## What the cloud cannot verify
