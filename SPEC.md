@@ -38,7 +38,7 @@ There is one crop rectangle for the whole clip. Zoom is the same rectangle, not 
 - A handle moves only its own side. Even rounding must not move the opposite one, so a locked shape may stop 2 px before the edge of the frame.
 - If the file itself says that a part of the stored picture must not be shown (container crop), that part does not exist for the user: the frame is what is left.
 
-Two views edit the same rectangle:
+Two views edit the same rectangle. They are shown one at a time or side by side, with the Edit view on the left:
 
 | | Edit view | Result view |
 |---|---|---|

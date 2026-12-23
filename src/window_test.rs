@@ -357,7 +357,7 @@ pub fn run() {
         "in the result view, dragging left pans right",
         Box::new(move |stage| {
             assert_eq!((stage.crop().w, stage.crop().h), size.get());
-            stage.app.view_mode = ViewMode::Result;
+            stage.app.views = &[ViewMode::Result];
             let from = stage.point("preview", 0.5, 0.5);
             let to = stage.point("preview", 0.4, 0.5);
             stage.drag(from, to);
@@ -384,12 +384,51 @@ pub fn run() {
         "it zooms in",
         Box::new(|stage| stage.is_idle() && stage.crop().w < 140),
     );
+    step(
+        "show both views, with the crop in the middle",
+        Box::new(|stage| {
+            stage.app.views = &[ViewMode::Edit, ViewMode::Result];
+            let clip = stage.app.clip.as_mut().unwrap();
+            clip.cropper = Cropper::new(320, 240).zoomed(160.0, 120.0, 0.5);
+            true
+        }),
+    );
+    step(
+        "drag left in the result on the right",
+        Box::new(|stage| {
+            assert_eq!((stage.crop().x, stage.crop().w), (80, 160));
+            let from = stage.point("second preview", 0.5, 0.5);
+            let to = stage.point("second preview", 0.4, 0.5);
+            stage.drag(from, to);
+            true
+        }),
+    );
+    step(
+        "the crop moved right, then drag the box on the left",
+        Box::new(|stage| {
+            if !stage.is_idle() || stage.crop().x <= 80 {
+                return false;
+            }
+            let from = stage.point("preview", 0.5, 0.5);
+            let to = stage.point("preview", 0.2, 0.5);
+            stage.drag(from, to);
+            true
+        }),
+    );
+    step(
+        "the box moved left and kept its size",
+        Box::new(|stage| {
+            let crop = stage.crop();
+            assert_eq!((crop.y, crop.w, crop.h), (60, 160, 120));
+            stage.is_idle() && crop.x < 80
+        }),
+    );
 
     // Trimming. The clip is 2 s long and has 30 fps.
     step(
         "drag the playhead",
         Box::new(|stage| {
-            stage.app.view_mode = ViewMode::Edit;
+            stage.app.views = &[ViewMode::Edit];
             let from = stage.point("seek bar", 0.1, 0.1);
             let to = stage.point("seek bar", 0.5, 0.1);
             stage.press(Key::Space);

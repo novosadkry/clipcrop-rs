@@ -128,7 +128,8 @@ struct App {
     /// How many dropped or pasted files the latest request left out.
     ignored_files: usize,
     notice: Option<Notice>,
-    view_mode: ViewMode,
+    /// The views in the preview, from left to right.
+    views: &'static [ViewMode],
     settings: Settings,
     export: Option<Export>,
     /// The last export since the clip was opened.
@@ -219,7 +220,7 @@ impl App {
             dialog_open: false,
             ignored_files: 0,
             notice: None,
-            view_mode: ViewMode::Edit,
+            views: &[ViewMode::Edit],
             settings: Settings::default(),
             export: None,
             saved: None,
@@ -502,8 +503,13 @@ impl App {
             }
             if let Some(clip) = &mut self.clip {
                 ui.separator();
-                for (mode, label) in [(ViewMode::Edit, "Edit"), (ViewMode::Result, "Result")] {
-                    ui.selectable_value(&mut self.view_mode, mode, label);
+                let both: &[_] = &[ViewMode::Edit, ViewMode::Result];
+                for (views, label) in [
+                    (&both[..1], "Edit"),
+                    (&both[1..], "Result"),
+                    (both, "Side by side"),
+                ] {
+                    ui.selectable_value(&mut self.views, views, label);
                 }
                 ui.separator();
                 ui.add_enabled_ui(!is_exporting, |ui| clip.crop_controls(ui));
@@ -613,7 +619,7 @@ impl App {
         match &mut self.clip {
             Some(clip) => {
                 let is_locked = self.export.is_some();
-                clip.preview(ui, area, self.texture, self.view_mode, is_locked);
+                clip.preview(ui, area, self.texture, self.views, is_locked);
             }
             None => {
                 ui.painter().text(
@@ -678,12 +684,14 @@ impl Loaded {
         ui: &mut Ui,
         area: Rect,
         texture: egui::TextureId,
-        mode: ViewMode,
+        views: &[ViewMode],
         is_locked: bool,
     ) {
-        let response = ui.interact(area, egui::Id::unique("preview"), egui::Sense::drag());
-        // Room for the handles of a box at the edge of the frame.
-        let screen = to_area(area.shrink(14.0));
+        // A single view gets the whole area as its left side.
+        let (left, right) = area.split_left_right_at_fraction(1.0 / views.len() as f32);
+        let panes = views
+            .iter()
+            .zip([("preview", left), ("second preview", right)]);
         let (width, height) = (f64::from(self.info.width), f64::from(self.info.height));
         let frame = Area {
             x: 0.0,
@@ -691,31 +699,38 @@ impl Loaded {
             w: width,
             h: height,
         };
-        let view = |cropper: Cropper| match mode {
-            ViewMode::Edit => View::fit(frame, screen),
-            ViewMode::Result => View::fit(cropper.crop().into(), screen),
-        };
-        if is_locked {
-            self.crop_drag = None;
-        } else {
-            self.edit_crop(ui, &response, view(self.cropper), mode);
-        }
-
-        // The edit above already shows in this frame.
-        let view = view(self.cropper);
-        let crop = self.cropper.crop();
-        let shown = match mode {
+        let shown = |crop: Crop, mode| match mode {
             ViewMode::Edit => frame,
             ViewMode::Result => crop.into(),
         };
-        let uv = Rect::from_min_size(
-            pos2((shown.x / width) as f32, (shown.y / height) as f32),
-            vec2((shown.w / width) as f32, (shown.h / height) as f32),
-        );
-        let picture = to_rect(view.screen);
-        ui.painter().image(texture, picture, uv, Color32::WHITE);
-        if mode == ViewMode::Edit {
-            draw_crop_box(ui.painter(), picture, crop_on_screen(crop, view));
+        // Room for the handles of a box at the edge of the frame.
+        let fit = |shown, pane: Rect| View::fit(shown, to_area(pane.shrink(14.0)));
+        for (&mode, (id, pane)) in panes.clone() {
+            let response = ui.interact(pane, egui::Id::unique(id), egui::Sense::drag());
+            if !is_locked {
+                let view = fit(shown(self.cropper.crop(), mode), pane);
+                self.edit_crop(ui, &response, view, mode);
+            }
+        }
+        // Only after all panes, because the drag may belong to any of them.
+        if is_locked || ui.ctx().dragged_id().is_none() {
+            self.crop_drag = None;
+        }
+
+        // The edits above already show in this frame, in every pane.
+        let crop = self.cropper.crop();
+        for (&mode, (_, pane)) in panes {
+            let shown = shown(crop, mode);
+            let view = fit(shown, pane);
+            let uv = Rect::from_min_size(
+                pos2((shown.x / width) as f32, (shown.y / height) as f32),
+                vec2((shown.w / width) as f32, (shown.h / height) as f32),
+            );
+            let picture = to_rect(view.screen);
+            ui.painter().image(texture, picture, uv, Color32::WHITE);
+            if mode == ViewMode::Edit {
+                draw_crop_box(ui.painter(), picture, crop_on_screen(crop, view));
+            }
         }
     }
 
@@ -750,9 +765,6 @@ impl Loaded {
                 CropDragKind::Resize(handle) => drag.start.resized(handle, dx, dy),
                 CropDragKind::Pan => drag.start.moved(-dx, -dy),
             };
-        }
-        if !response.dragged() {
-            self.crop_drag = None;
         }
 
         let Some(pointer) = response.hover_pos() else {

@@ -19,7 +19,7 @@ You need 64-bit Windows with a graphics driver installed. Without an NVIDIA card
 ## Use it
 
 1. **Open a video:** drop it on the window, press Ctrl+O, or copy it in Explorer and press Ctrl+V.
-2. **Crop or zoom:** in the Edit view you drag the box and its handles. In the Result view you see only the crop: drag to move it, use the wheel to zoom. A fixed shape such as 16:9, 9:16 or 1:1 can be chosen.
+2. **Crop or zoom:** in the Edit view you drag the box and its handles. In the Result view you see only the crop: drag to move it, use the wheel to zoom. Side by side shows both. A fixed shape such as 16:9, 9:16 or 1:1 can be chosen.
 3. **Trim:** drag the handles on the seek bar, or set them at the playhead with `I` and `O`. Playback repeats the selection.
 4. **Export:** choose a format and click Export. Your source video is never changed.
 
