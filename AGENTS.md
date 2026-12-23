@@ -32,11 +32,10 @@ sudo apt-get install -y libmpv-dev ffmpeg xvfb libgl1-mesa-dri libxkbcommon-x11-
 
 Run tests that open a window with `xvfb-run -a cargo test`. Correct this list if it is incomplete.
 
-Windows needs FFmpeg and libmpv in `vendor`, which must be on `PATH` for `cargo run` and `cargo test`:
+Windows needs FFmpeg and libmpv in `vendor`. `cargo run` and `cargo test` find them there through `scripts\with-vendor.cmd`:
 
 ```
 powershell -ExecutionPolicy Bypass -File scripts\fetch-windows.ps1
-$env:PATH = "$PWD\vendor;$env:PATH"
 ```
 
 `cargo test --test window -- --ignored` runs the window test on Windows. It needs a graphics driver.

@@ -94,5 +94,4 @@ mpv (libmpv-2.dll), GPL version 2 or later
   Build scripts: $($mpv.Build)
 "@ | Set-Content -Encoding UTF8 (Join-Path $vendor 'SOURCES.txt')
 
-Write-Host "Ready. For cargo run and cargo test, add the folder to PATH:"
-Write-Host "  `$env:PATH = `"$vendor;`$env:PATH`""
+Write-Host "Ready for cargo run and cargo test."

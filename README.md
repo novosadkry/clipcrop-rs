@@ -51,7 +51,6 @@ You need [Rust](https://rustup.rs) 1.95 or newer and, on Windows, the Visual Stu
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\fetch-windows.ps1
-$env:PATH = "$PWD\vendor;$env:PATH"
 cargo run --release
 ```
 
