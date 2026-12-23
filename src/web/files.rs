@@ -1,6 +1,10 @@
 //! The page, file dialogs and downloads. The browser's version of `files.rs`.
 
-use std::path::{Path, PathBuf};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use eframe::{egui, web_sys};
 use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
@@ -8,14 +12,15 @@ use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
 use super::{
     App, Mailbox, Message,
     bridge::{self, Engine},
-    export::Progress,
+    export::{self, Progress},
     probe,
     settings::Job,
 };
 
 /// The `id` of the canvas in `web/index.html`.
 const CANVAS: &str = "clipcrop";
-const NOT_YET: &str = "ClipCrop cannot do that in a browser yet.";
+/// The bytes of a clip's name that go into the name of an export. Files have 255.
+const MAX_STEM: usize = 230;
 const NO_FILES: &str = "The clipboard holds no files. Copy a video file first.";
 
 /// Starts the app in the page's canvas. It runs until the page is closed.
@@ -51,6 +56,11 @@ async fn start() -> Result<(), JsValue> {
                 let egui = context.egui_ctx.clone();
                 let wake = Closure::<dyn Fn()>::new(move || egui.request_repaint());
                 Engine::start(&wake.into_js_value());
+                let egui = context.egui_ctx.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    export::try_encoders().await;
+                    egui.request_repaint();
+                });
                 Ok(Box::new(App::new(context)?))
             }),
         )
@@ -115,26 +125,53 @@ pub fn clipboard_shortcuts(context: &egui::Context, mailbox: &Mailbox) {
 
 /// Chooses a name for the download. `Message::Target` has the answer.
 pub fn choose_target(job: Job, _frame: &eframe::Frame, mailbox: &Mailbox) {
-    let stem = job.clip.path.file_stem().unwrap_or_default().display();
+    let stem = job.clip.path.file_stem().unwrap_or_default();
+    let stem = stem.to_string_lossy();
+    // Browsers drop a download with a longer name, without a word.
+    let stem = &stem[..stem.floor_char_boundary(MAX_STEM)];
     let name = format!("{stem} crop.{}", job.settings.container.extension());
     mailbox.send(Message::Target(Box::new(job), Some(name.into())));
 }
 
 /// An export that is running.
-pub struct Running;
+pub struct Running {
+    second_try: Rc<Cell<bool>>,
+}
 
 impl Running {
     pub fn progress(&self) -> Progress {
-        Progress::default()
+        Progress {
+            second_try: self.second_try.get(),
+            ..serde_json::from_str(&Engine::export_progress()).unwrap_or_default()
+        }
     }
 
-    pub fn cancel(&self) {}
+    pub fn cancel(&self) {
+        Engine::cancel_export();
+    }
 
     /// Cancels the export. The page is closing.
-    pub fn finish(self) {}
+    pub fn finish(self) {
+        self.cancel();
+    }
 }
 
 /// Exports to a file with this name. `Message::Exported` has the result.
-pub fn start_export(_job: Job, _path: PathBuf, _mailbox: &Mailbox) -> Result<Running, String> {
-    Err(NOT_YET.to_owned())
+pub fn start_export(job: Job, path: PathBuf, mailbox: &Mailbox) -> Result<Running, String> {
+    let mailbox = mailbox.clone();
+    let second_try = Rc::new(Cell::new(false));
+    let running = Running {
+        second_try: second_try.clone(),
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        mailbox.send(Message::Exported(
+            export::run(&job, &path, &second_try).await,
+        ));
+    });
+    Ok(running)
+}
+
+/// Hands the last export to the browser as a download with this name.
+pub fn download(name: &Path) -> Result<(), String> {
+    Engine::download(&name.to_string_lossy()).map_err(|error| bridge::describe(&error))
 }

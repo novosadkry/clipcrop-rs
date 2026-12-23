@@ -41,6 +41,8 @@ declare global {
     heard(): number;
     /** Whether a clip was loaded since `open` was called. */
     isLoaded: boolean;
+    /** The app's name for the clip that was loaded last. */
+    path: string;
     /** The colour at a place in the picture, from 0 to 1. */
     colour(x: number, y: number): [number, number, number];
     number(): number;
@@ -85,7 +87,7 @@ function installSpy(digits: number): void {
     const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
     globalThis.spy.pieces.push({ start: start - offset * buffer.sampleRate, channels });
   };
-  globalThis.spy = { pieces: [], loops: [], heard, infos: [], errors: [], shown: [], isLoaded: false, colour, number, size: [0, 0] };
+  globalThis.spy = { pieces: [], loops: [], heard, infos: [], errors: [], shown: [], isLoaded: false, path: '', colour, number, size: [0, 0] };
   const upload = WebGL2RenderingContext.prototype.texImage2D;
   WebGL2RenderingContext.prototype.texImage2D = function (this: WebGL2RenderingContext, ...values: unknown[]) {
     (upload as (...values: unknown[]) => void).apply(this, values);
@@ -111,6 +113,7 @@ export async function start(page: Page): Promise<void> {
       load.call(engine, path);
       globalThis.spy.shown = [];
       globalThis.spy.isLoaded = true;
+      globalThis.spy.path = path;
     };
     engine.probe = async (path) => {
       try {
@@ -193,13 +196,14 @@ const WORKER = readdirSync(fileURLToPath(new URL('../dist/assets', import.meta.u
 
 /**
  * Asks a media worker of its own, without the interface and faster than it plays.
- * `sound` is where to begin and how much, in seconds. `meanwhile` is called when the file
+ * `sound` is where to begin and how much, in seconds, and `before` which whole seconds of
+ * it are read before that. `meanwhile` is called when the file
  * was chosen but not read.
  */
 export async function decode(
   page: Page,
   path: string,
-  wanted: { sound?: [number, number]; pictures?: Start },
+  wanted: { sound?: [number, number]; before?: number[]; pictures?: Start },
   meanwhile = () => {},
 ): Promise<Decoded> {
   const input = await page.evaluateHandle(() => Object.assign(document.createElement('input'), { type: 'file' }));
@@ -207,7 +211,7 @@ export async function decode(
   // A browser looks at the size when somebody chooses or drops a file.
   await input.evaluate((input) => input.files![0]!.size);
   meanwhile();
-  return input.evaluate(async (input, { sound, pictures: start, worker: name }) => {
+  return input.evaluate(async (input, { sound, before = [], pictures: start, worker: name }) => {
     const worker = new Worker(`/assets/${name}`, { type: 'module' });
     const decoded: Decoded = { info: null!, refused: null, bursts: [], sound: [], pictures: [], failed: null };
     const ask = (request: Request, ...last: Reply['type'][]) =>
@@ -226,6 +230,9 @@ export async function decode(
     if (answer.type === 'probed') decoded.info = answer.info;
     worker.postMessage({ type: 'load', path: 'clip' });
     const rate = decoded.info.sound?.rate ?? 0;
+    for (const second of before) {
+      await ask({ type: 'sound', id: 1, parts: [{ from: second * rate, count: rate }] }, 'sound');
+    }
     // In pieces, as the player asks for them.
     for (let done = 0; sound && done < sound[1]; done += 0.25) {
       const parts = [{ from: Math.round((sound[0] + done) * rate), count: Math.round(rate / 4) }];
@@ -266,8 +273,13 @@ export async function breakDecoder(page: Page, packets: number, kind = 'Encoding
       }
     };
   }\n`;
-  await page.route('**/media.worker*.js', async (route) => {
+  await patchWorker(page, 'media', broken);
+}
+
+/** Runs some code in a worker before its own. */
+export async function patchWorker(page: Page, name: 'media' | 'export', code: string): Promise<void> {
+  await page.route(`**/${name}.worker*.js`, async (route) => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: broken + (await response.text()) });
+    await route.fulfill({ response, body: code + (await response.text()) });
   });
 }

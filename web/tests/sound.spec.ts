@@ -46,16 +46,19 @@ function pitch(sound: number[], from: number, seconds: number): number {
 
 const expectPitch = (found: number, wanted: number) => expect(Math.abs(found - wanted), `${found} Hz`).toBeLessThan(15);
 
-test('plays every sample of the loop at its time', async ({ page }) => {
+test('plays every sample of the loop at its time', async ({ page, browserName }) => {
   await open(page, clip('ramp.mov'));
   // The value of each sample is a tenth of its time in the clip.
   for (const [start, end, from] of [[1, 1.5, 1.2], [1, 1.2001, 1], [0, 4, 3.7], [2, 3, 0.5]] as const) {
     await page.evaluate(([start, end]) => clipcropEngine.setLoop(start!, end!), [start, end]);
     const [sound] = await record(page, from, 1500);
     expect(sound!.length).toBeGreaterThan(RATE);
+    // If the sound is not ready in time, it joins the pictures, which are further by then.
+    const first = browserName === 'firefox' ? sound![0]! * 10 : from;
+    expect(first).toBeGreaterThan(Math.min(from, start) - 1 / RATE);
     let largest = 0;
     for (const [index, value] of sound!.entries()) {
-      let time = from + index / RATE;
+      let time = first + index / RATE;
       if (time >= end) time = start + ((time - end) % (end - start));
       const difference = Math.abs(value * 10 - time);
       // At the seam, a sample can belong to either side.

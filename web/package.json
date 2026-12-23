@@ -8,9 +8,12 @@
     "check": "tsc --noEmit",
     "build": "npm run wasm && npm run check && vite build && node licenses.mjs",
     "dev": "npm run wasm -- --dev && vite",
-    "test": "playwright test --trace off"
+    "test": "playwright test --trace off",
+    "test:owner": "playwright test --trace off --config playwright.owner.config.ts"
   },
   "dependencies": {
+    "@mediabunny/aac-encoder": "1.66.8",
+    "gifenc": "1.0.3",
     "mediabunny": "1.66.8"
   },
   "devDependencies": {

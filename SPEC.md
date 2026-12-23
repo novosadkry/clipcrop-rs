@@ -361,9 +361,11 @@ Left to the desktop app, and the web app says so:
 
 An export goes to the browser's private storage and then arrives as a normal download. The stored copy is deleted when the next export starts or the app starts again. A Web Lock per file keeps a second tab from deleting a running export.
 
+- Until then "Download again" repeats the download. A page does not learn what became of one: Chrome asks before the second download without a click in between, and never again if the user says no. So the app says "Finished" and not "Saved".
+- No file name in the private storage is used twice, and a file stays for at least 10 s after its download began. Chrome copies the file, and shows a copy that was cut off as complete.
 - All Pages sites of one owner share private storage, caches and locks. So every name starts with ClipCrop's own prefix, and the app deletes nothing without it.
-- A large export needs its space twice, once in the private storage and once as the download. Firefox limits that storage to about 10 GB, and a private window may have none. The app says so before an export that will not fit.
-- The browser asks before it closes the page during an export.
+- A large export needs its space twice, once in the private storage and once as the download. Firefox limits that storage to about 10 GB, and a private window has little or none. Browsers do not tell how much room there is, and Chrome's `estimate()` makes a number up. So the worker makes the file twice as large as it will be, for a moment, and the app warns if that fails: at the start if there is a target size, otherwise after 5 % and each time that doubles.
+- The browser asks before it closes the page during an export. The page's title shows the progress, which also keeps browsers from unloading the page in the background.
 
 Never use `showSaveFilePicker`, the browser's "Save as". It empties an existing file the moment it is picked, so choosing the source clip by mistake would destroy it.
 
@@ -385,17 +387,42 @@ Never use `showSaveFilePicker`, the browser's "Save as". It empties an existing 
 The rules are those of the desktop player in section 2. What is different in a browser:
 
 - **Pictures.** `media.worker.ts` decodes. The page asks for at most 6 pictures at a time and shows the last one that is due. Those for the next round of a loop are prepared 3 s before it begins. If they are not ready then, picture and sound wait together, so very short loops of clips that are slow to decode have a small break.
-- **Sound.** The worker decodes it second by second and puts every packet where its time in the file says, because browsers count samples and do not notice gaps. The page plays pieces of 0.25 s, prepared 1 s ahead. What is heard is the clock for the pictures.
+- **Sound.** The worker decodes it second by second and puts every packet where its time in the file says, because browsers count samples and do not notice gaps. Times that jump by up to 30 ms count as rounded, as in recordings of a browser. The page plays pieces of 0.25 s, prepared 1 s ahead. What is heard is the clock for the pictures.
 - **No sound device, or a late one.** After 0.5 s the pictures go on with the page's clock, and the sound joins them later without a break. Browsers allow no sound before the first click or key.
-- **Trouble with a decoder.** If the graphics card fails, the software decoder takes over at the same picture. Damaged parts are left out up to the next keyframe. Both need no action from the user.
-- **Odd clips.** Rotated, mirrored, cropped, transparent and HDR clips and those with oblong pixels are drawn into a canvas first. All others go to the graphics card as they are. Mediabunny does not report the crop and the exact pixel shape of a file, or sound in a transport stream that it does not know, so `container.ts` reads them.
+- **Trouble with a decoder.** If the graphics card fails, the software decoder takes over at the same picture. Without one, as for HEVC, the graphics card gets a second try. Damaged parts are left out up to the next keyframe, and then the graphics card goes on. None of this needs the user.
+- **Odd clips.** Rotated, mirrored, cropped, transparent and HDR clips, those with oblong pixels, and pictures of another size than the first one are drawn into a canvas first. All others go to the graphics card as they are. Mediabunny does not report the crop and the exact pixel shape of a file, or sound in a transport stream that it does not know, so `container.ts` reads them.
 - **A hidden page** pauses.
 
-Limits:
+Limits of the playback:
 
 - A seek in a clip with few keyframes takes as long as decoding from the keyframe before it.
 - Pictures that an MP4's edit list cuts off at the end are shown.
 - Interlaced clips play without deinterlacing and without a notice.
+- Times of the sound that jump by more than 30 ms are heard as short breaks.
+
+### Export
+
+Playback pauses, and `export.worker.ts` makes the file. The page starts a worker for each export and stops it to cancel.
+
+- **Pictures.** The selected ones, each at its own time as in section 4. The first one is shown from the very beginning, also if it comes later. A new frame rate works like FFmpeg's `fps` filter. If nothing new starts in the selection, the picture that is on the screen there is exported.
+- **Crop and scale.** `render.ts` does it in a WebGL2 shader, with the same weights as FFmpeg's `scale=flags=bicubic`, and as `flags=lanczos` for a GIF. Clips that the preview draws into a canvas first take the same way here.
+- **Colours.** The shader makes BT.709 with limited range, and every file is marked as that. A browser's own conversion depends on the PC: **measured**, Chromium makes full range without a graphics card and limited range with one, and squeezes pictures whose width is 2 more than a multiple of 4. HDR gets its normal range from the browser's 2D canvas, which is up to 26 of 255 darker than the desktop's below 200 cd/m2.
+- **Encoder.** In this order: graphics card with constant quality, graphics card with a bitrate, software with constant quality, software with a bitrate. Each one has to encode four pictures first, twice if it claims constant quality, because some browsers accept a quality and ignore it. If one fails later, the export begins again with the next one, and the panel says so. HEVC has no software encoder in any browser. `levels.ts` names the codec string, because browsers write a wrong level into the file.
+- **Quality.** The slider has the values of `-cq` and `-crf`. For H.264 and HEVC the quantizer is 5 more, for AV1 and VP9 four times the value. This was **measured** with x264 and software encoders. How close NVENC comes to the desktop app in a browser is **unverified**.
+- **Bitrate in place of a quality.** H.264 in software knows no quality. So 12 pictures at each of three places are encoded without a limit first, and the bitrate follows from their size. **Measured** on four clips: usually within 1 dB of x264, at most 2.3 dB below.
+- **Bitrates in Chromium.** For encoders of Windows it calculates with 32 bits, so `withoutOverflow` lowers a bitrate that would not fit: by 10 % at most, or to 64 Mbit/s at 60 fps if it is higher. Its own H.264 encoder counts 60 fps at most and gets a lower bitrate for more. Some graphics cards name 30 fps as their limit and can do more. They are told 30 fps and get as many bits for each picture.
+- **Pauses.** With a target size, clips that leave out pictures get the average rate of the selection. The encoder is told that all pictures are equally long, because libaom shares the bits by their length: **measured** on a clip with bursts and pauses, it used 27 % of the size before and 90 % after that.
+- **Keyframes** are 4 s apart.
+- **Sound.** AAC with 44100 Hz if the clip has that, otherwise with 48000 Hz. 192 kbit/s, 96 kbit/s for one channel, 128 kbit/s with a target size. Clips with more channels are mixed down to two. The browser's encoder has to pass a test, otherwise the one of `@mediabunny/aac-encoder` is loaded. That one can hang with other bitrates, so an export stops with a message after 20 s without progress.
+- **MP4.** The unit of time is 1/360000 s, in which all usual frame rates are exact. The index is written at the end. The download gets it at the front, without a copy of the file.
+- **MKV and WebM.** Times are rounded to 1 ms. WebM has Opus with 48000 Hz and 128 kbit/s.
+- **GIF.** The clip is read twice, because one palette has to fit all pictures. `gif.ts` chooses 255 colours by how different they look, dithers in the same pattern as the desktop, and stores only what changed. Colours that the palette nearly has get no dither. A picture that comes too soon for a GIF is shown a little later, and left out only if the next one is due by then. `gifenc` compresses. **Measured** on six clips: 0.75 to 1.0 of the size of the desktop's GIF, and at least as similar to the source.
+- **Target size.** The bitrate comes from the size, as in section 4. If the file is too large, there is a second try with a lower bitrate than the encoder really got, and a warning if that is not enough. Browsers limit how coarse a picture can get, so a very small size for a large picture is not reached.
+
+Limits of the export:
+
+- The colours are always BT.709, also if the clip has others.
+- `npm run test:owner` tests exports in the installed Chrome and Edge.
 
 Dependencies:
 

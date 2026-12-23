@@ -1,9 +1,16 @@
 // The rules that need no browser.
+import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { Picker, SmoothClock } from '../src/clock.ts';
 import { readShape } from '../src/container.ts';
+import { Cut, ticks, type Showing } from '../src/cut.ts';
+import { nameColours } from '../src/encoder.ts';
+import { indexForFront } from '../src/front.ts';
+import { codecString } from '../src/levels.ts';
+import { guessBitrate, quantizer, withoutOverflow } from '../src/quality.ts';
 import { mixDown } from '../src/sound.ts';
 import { Timeline, tolerance } from '../src/timeline.ts';
+import { clip } from './clips.ts';
 
 test('two times of the same picture are close', () => {
   expect(tolerance(1 / 30)).toBe(0.005);
@@ -116,4 +123,165 @@ test('reads a file with very many small parts quickly', async () => {
   const start = performance.now();
   await readShape(file, 1, 320, 180);
   expect(performance.now() - start).toBeLessThan(3000);
+});
+
+/** Exports pictures with these times, and returns the number and time of each one in it. */
+function cut(times: number[], start: number, end: number, fps: number, newFps: number | null = null) {
+  const cut = new Cut(start, end, fps, newFps);
+  const chosen = times.map((time, number) => ({ time, number })).filter(({ time }) => time >= cut.from && time < cut.to);
+  const shown: (Showing & { number: number })[] = [];
+  chosen.forEach(({ time, number }, index) => {
+    const isLast = index === chosen.length - 1;
+    const next = times[number + 1] ?? time + 1 / fps;
+    for (const showing of cut.add(time, next, isLast)) shown.push({ ...showing, number });
+  });
+  return { cut, shown };
+}
+const steady = (count: number, fps: number, digits = 9) =>
+  Array.from({ length: count }, (_, index) => Number((index / fps).toFixed(digits)));
+
+test('keeps the times of pictures', () => {
+  const { cut: part, shown } = cut(steady(60, 30), 0.5, 1, 30);
+  expect(shown.map(({ number }) => number)).toEqual(Array.from({ length: 15 }, (_, i) => 15 + i));
+  shown.forEach(({ time, duration }, index) => {
+    expect(time).toBeCloseTo(index / 30, 9);
+    expect(duration).toBeCloseTo(1 / 30, 9);
+  });
+  expect(part.length).toBeCloseTo(0.5, 9);
+});
+
+test('evens out times that a file rounded to 1 ms', () => {
+  for (const fps of [24, 30000 / 1001, 30, 50, 60, 120]) {
+    const times = steady(200, fps, 3);
+    for (const first of [0, 1, 2, 50]) {
+      const { shown } = cut(times, times[first]!, times[100]!, fps);
+      expect(shown.length).toBe(100 - first);
+      shown.forEach(({ time }, index) => expect(time * fps).toBeCloseTo(index, 6));
+    }
+  }
+});
+
+test('evens them out too if the first picture comes after the start', () => {
+  // The sound of the file begins 21 ms earlier.
+  const times = steady(200, 60, 9).map((time) => Number((time + 0.021).toFixed(3)));
+  const { shown } = cut(times, 0, 3, 60);
+  expect(shown[0]!.time).toBe(0);
+  for (let i = 2; i < shown.length; i++) expect(shown[i]!.time - shown[i - 1]!.time).toBeCloseTo(1 / 60, 6);
+});
+
+test('ends the last picture with the selection', () => {
+  // The third picture stays for 2 s, of which half a second is selected.
+  const { shown } = cut([0, 0.1, 0.2, 2.2, 2.3], 0, 0.7, 10);
+  expect(shown.map(({ number }) => number)).toEqual([0, 1, 2]);
+  expect(shown[2]!.time + shown[2]!.duration).toBeCloseTo(0.7, 9);
+});
+
+test('shows the first picture from the beginning', () => {
+  const { cut: part, shown } = cut([0, 1, 2, 3], 0.4, 2.5, 1);
+  expect(shown).toEqual([
+    { number: 1, time: 0, duration: expect.closeTo(1.6, 2) },
+    { number: 2, time: expect.closeTo(1.6, 2), duration: expect.closeTo(0.5, 2) },
+  ]);
+  expect(part.start).toBe(0.4);
+});
+
+test('repeats and leaves out pictures for a new frame rate', () => {
+  const numbers = (from: number, to: number, count: number, end = count / from) =>
+    cut(steady(count, from), 0, end, from, to).shown.map(({ number }) => number);
+  expect(numbers(30, 60, 3)).toEqual([0, 0, 1, 1, 2, 2]);
+  // What FFmpeg's filter gives for the same pictures.
+  expect(numbers(30, 15, 6)).toEqual([0, 2, 4]);
+  expect(numbers(60, 24, 10)).toEqual([0, 3, 5, 8]);
+  expect(numbers(24, 60, 5)).toEqual([0, 0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 4]);
+  expect(numbers(25, 30, 8)).toEqual([0, 1, 1, 2, 3, 4, 5, 6, 6, 7]);
+  expect(numbers(30, 24, 13)).toEqual([0, 1, 2, 4, 5, 6, 7, 9, 10, 11]);
+  expect(numbers(50, 15, 20)).toEqual([1, 4, 8, 11, 14, 18]);
+  // One picture is not lost, however short it is.
+  expect(numbers(60, 15, 1)).toEqual([0]);
+  expect(numbers(60, 15, 60, 1 / 60)).toEqual([0]);
+});
+
+test('counts time in the same steps as the desktop app', () => {
+  expect(ticks(30)).toBe(390);
+  expect(ticks(60)).toBe(360);
+  expect(ticks(240)).toBe(480);
+  expect(ticks(30000 / 1001)).toBeCloseTo(389.61, 2);
+  // One picture that is shown for 40 minutes.
+  expect(ticks(1 / 2400)).toBe(400);
+});
+
+/** The boxes at the top of an MP4, by name. */
+function boxes(bytes: Uint8Array): Map<string, Uint8Array> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const found = new Map<string, Uint8Array>();
+  for (let at = 0; at < bytes.length; at += view.getUint32(at)) {
+    found.set(String.fromCharCode(...bytes.subarray(at + 4, at + 8)), bytes.subarray(at, at + view.getUint32(at)));
+  }
+  return found;
+}
+
+test('moves the index of an MP4 to the front as FFmpeg does', () => {
+  const [atEnd, atFront] = ['plain.mp4', 'plain-front.mp4'].map((name) => boxes(readFileSync(clip(name))).get('moov')!);
+  expect([...indexForFront(atEnd!)]).toEqual([...atFront!]);
+});
+
+test('makes room for positions above 4 GiB', () => {
+  const list = Uint8Array.of(0, 0, 0, 24, 0x73, 0x74, 0x63, 0x6f, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 32, 255, 255, 255, 240);
+  const head = Uint8Array.of(0, 0, 0, 40, 0x6d, 0x6f, 0x6f, 0x76, 0, 0, 0, 8, 0x66, 0x72, 0x65, 0x65);
+  const moved = indexForFront(Uint8Array.from([...head, ...list]));
+  // The box is 8 bytes longer, so everything is 48 bytes further behind.
+  expect(moved.length).toBe(48);
+  expect(String.fromCharCode(...moved.subarray(20, 24))).toBe('co64');
+  const view = new DataView(moved.buffer);
+  expect([view.getBigUint64(32), view.getBigUint64(40)]).toEqual([80n, 0xfffffff0n + 48n]);
+});
+
+test('hands Windows no bitrate that overflows', () => {
+  expect(withoutOverflow(5_000_000, 60)).toBe(5_000_000);
+  for (const [bitrate, fps] of [[7.63e6, 60], [15.39e6, 30], [77.47e6, 60], [100e6, 120], [100e6, 24]] as const) {
+    const lower = withoutOverflow(bitrate, fps);
+    const kept = (value: number) => ((value * fps) % 2 ** 32) / fps;
+    expect(lower).toBeLessThanOrEqual(bitrate);
+    expect(kept(lower)).toBeCloseTo(lower, 3);
+    expect(kept(10 * lower)).toBeGreaterThanOrEqual(lower);
+  }
+  expect(withoutOverflow(7.63e6, 60)).toBeGreaterThan(0.9 * 7.63e6);
+});
+
+test('names the colours in keyframes of VP9 if they are unknown', () => {
+  const named = (...bytes: number[]) => [...(nameColours((data = Uint8Array.from(bytes))), data)];
+  let data: Uint8Array;
+  // As Firefox writes it, already named, another picture, and H.264.
+  expect(named(0x82, 0x49, 0x83, 0x42, 0x00, 0x13)).toEqual([0x82, 0x49, 0x83, 0x42, 0x40, 0x13]);
+  expect(named(0x82, 0x49, 0x83, 0x42, 0x20)).toEqual([0x82, 0x49, 0x83, 0x42, 0x20]);
+  expect(named(0x86, 0x49, 0x83, 0x42, 0x00)).toEqual([0x86, 0x49, 0x83, 0x42, 0x00]);
+  expect(named(0, 0, 0, 1, 0x65)).toEqual([0, 0, 0, 1, 0x65]);
+});
+
+test('names a level that is enough for the size, the rate and the bitrate', () => {
+  for (const [w, h, fps, bitrate, ...wanted] of [
+    [1280, 720, 60, 0, 'avc1.640020', 'hvc1.1.6.L120.B0', 'av01.0.08M.08', 'vp09.00.40.08'],
+    [1920, 1080, 30, 0, 'avc1.640028', 'hvc1.1.6.L120.B0', 'av01.0.08M.08', 'vp09.00.40.08'],
+    [1920, 1080, 60, 0, 'avc1.64002a', 'hvc1.1.6.L123.B0', 'av01.0.09M.08', 'vp09.00.41.08'],
+    [1920, 1080, 60, 50e6, 'avc1.64002a', 'hvc1.1.6.H123.B0', 'av01.0.09H.08', 'vp09.00.50.08'],
+    [3840, 2160, 30, 0, 'avc1.640033', 'hvc1.1.6.L150.B0', 'av01.0.12M.08', 'vp09.00.50.08'],
+    [3840, 2160, 60, 0, 'avc1.640034', 'hvc1.1.6.L153.B0', 'av01.0.13M.08', 'vp09.00.51.08'],
+    [7680, 4320, 60, 0, 'avc1.64003d', 'hvc1.1.6.L183.B0', 'av01.0.17M.08', 'vp09.00.61.08'],
+    [16, 16, 25, 0, 'avc1.64000a', 'hvc1.1.6.L30.B0', 'av01.0.00M.08', 'vp09.00.10.08'],
+    // Nothing is enough for these.
+    [16384, 16384, 240, 0, 'avc1.64003e', 'hvc1.1.6.L186.B0', 'av01.0.18M.08', 'vp09.00.62.08'],
+  ] as const) {
+    const names = (['avc', 'hevc', 'av1', 'vp9'] as const).map((codec) => codecString(codec, w, h, fps, bitrate));
+    expect(names, `${w}x${h} at ${fps}`).toEqual(wanted);
+  }
+});
+
+test('the slider stays within what the encoders take', () => {
+  expect([1, 21, 51].map((quality) => quantizer('avc', quality))).toEqual([6, 26, 51]);
+  expect([1, 30, 63].map((quality) => quantizer('av1', quality))).toEqual([4, 120, 252]);
+  const rate = (quality: number, width = 1920, height = 1080) => guessBitrate('avc', quality, width, height, 30, null);
+  expect(rate(21) / 1e6).toBeCloseTo(11.5, 1);
+  expect(rate(30)).toBeCloseTo(rate(21) / 4, 0);
+  expect(rate(1, 7680, 4320)).toBe(100e6);
+  expect(rate(51, 16, 16)).toBe(100e3);
 });

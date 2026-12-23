@@ -59,6 +59,22 @@ extern "C" {
     pub fn set_loop(start: f64, end: f64);
     #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine)]
     pub fn step(forward: bool, repeat: bool);
+
+    /// Returns the pairs of container and codec that work, as JSON.
+    #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, js_name = tryEncoders, catch)]
+    pub async fn try_encoders() -> Result<JsValue, JsValue>;
+    /// Runs one export. Takes an `Order` in `web/src/messages.ts` as JSON and returns the
+    /// size of the file and a warning as JSON, or nothing if it was cancelled.
+    #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, catch)]
+    pub async fn export(order: &str) -> Result<JsValue, JsValue>;
+    /// Returns a `Progress` as JSON.
+    #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, js_name = exportProgress)]
+    pub fn export_progress() -> String;
+    #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, js_name = cancelExport)]
+    pub fn cancel_export();
+    /// Hands the last export to the browser as a download with this name.
+    #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, catch)]
+    pub fn download(name: &str) -> Result<(), JsValue>;
 }
 
 /// The text of a JavaScript error.

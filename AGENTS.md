@@ -14,6 +14,9 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 - W1: implemented. The owner still has to check playback and run the GPU tests on their PC. Neither was done before the split, so if one fails, compare with commit d06c9fd.
 - W2: implemented. The owner still has to check smooth playback with sound, and opening by dialog, drop and Ctrl+V, in Chrome or Edge on their PC. Also one interlaced and one HDR clip.
 
+- W3: implemented. The owner still has to run `npm run test:owner` on their PC, compare size and look of an export with the desktop app, and try an export above 4 GB.
+- W4: implemented. The owner still has to run `npm run test:owner` again, and look at a GIF of a real clip in a browser, a chat program and the Windows photo app.
+
 Update this section when a milestone is done.
 
 ## Commands
@@ -58,6 +61,13 @@ npm test             # needs web/dist
 
 The tests play clips in real time in Chromium, which draws without a graphics card. Next to a heavy build they fail. `npx playwright install chromium` gets the browser, unless the cloud has one.
 
+On Windows, `npm run test:owner` runs the export tests in the installed Chrome and Edge, with the graphics card. It needs `npm run build` before it, and FFmpeg from `vendor`:
+
+```
+cd web
+..\scripts\with-vendor.cmd npm run test:owner
+```
+
 To check that Windows code compiles from Linux: `rustup target add x86_64-pc-windows-msvc`, then `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`.
 
 ## What the cloud cannot verify
@@ -69,7 +79,7 @@ Cloud machines probably have no NVIDIA GPU and run Linux. You cannot confirm the
 - Playback, drag and drop, or Ctrl+V on Windows
 - The web version's speed, sound, hardware codecs or installation in a real browser
 
-Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1, M3, W1 and W2 are not done until the owner confirms them.
+Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1, M3, W1, W2, W3 and W4 are not done until the owner confirms them.
 
 ## Rules
 
@@ -93,4 +103,5 @@ Never report these as working. In your summary, list what the owner must check o
 - eframe must use the `glow` renderer. libmpv's render API cannot draw into wgpu.
 - mpv's update callback may only request a repaint.
 - In the browser never call `showSaveFilePicker`: it empties the file that the user picks, which can be the source.
+- In the browser never give a canvas to `VideoEncoder`. Its colours, and with some widths its size, depend on the PC. `render.ts` makes I420.
 - `std::thread::spawn` and `Instant::now` compile for the browser and panic there.

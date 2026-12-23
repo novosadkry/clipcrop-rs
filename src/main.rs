@@ -2,8 +2,6 @@
 
 // A release build opens no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// The web version is not complete. Until milestone W4 it leaves some code unused.
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 mod clip;
 mod crop;
@@ -475,6 +473,10 @@ impl App {
             if progress.second_try {
                 ui.weak("The file was too big. Trying again with a lower bitrate.");
             }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(warning) = progress.warning {
+                ui.colored_label(ERROR, warning);
+            }
             ui.add_space(4.0);
             if ui.button("Cancel").clicked() {
                 export.cancel();
@@ -483,6 +485,8 @@ impl App {
         }
 
         let problem = job.problem();
+        #[cfg(target_arch = "wasm32")]
+        let problem = export::unavailable().or(problem);
         let enabled = problem.is_none() && !self.dialog_open && !self.is_opening;
         let size = vec2(ui.available_width(), 30.0);
         let button = ui.add_enabled_ui(enabled, |ui| {
@@ -496,7 +500,13 @@ impl App {
         }
         if let Some(saved) = &self.saved {
             ui.add_space(10.0);
-            ui.label(format!("Saved {}", file_name(&saved.path)))
+            // A page does not learn whether the browser kept the download.
+            let done = if cfg!(target_arch = "wasm32") {
+                "Finished"
+            } else {
+                "Saved"
+            };
+            ui.label(format!("{done} {}", file_name(&saved.path)))
                 .on_hover_text(saved.path.display().to_string());
             ui.weak(saved.summary());
             if let Some(warning) = &saved.warning {
@@ -507,6 +517,18 @@ impl App {
                 && let Err(error) = files::show_in_folder(&saved.path)
             {
                 self.show_error(format!("Could not open the folder: {error}"));
+            }
+            #[cfg(target_arch = "wasm32")]
+            if ui
+                .button("Download again")
+                .on_hover_text(
+                    "Nothing in your downloads? Allow this site to download files. \
+                     The button for it is next to the address.",
+                )
+                .clicked()
+                && let Err(error) = files::download(&saved.path)
+            {
+                self.show_error(error);
             }
         }
     }
@@ -974,6 +996,14 @@ fn export_settings(ui: &mut Ui, settings: &mut Settings, job: &Job) {
                     }
                 }
             });
+            let codecs = export::offered(container);
+            if codecs.is_empty() {
+                // A browser may not be able to make the one that is chosen at first.
+                let mut others = Container::ALL.into_iter();
+                container = others
+                    .find(|&other| !export::offered(other).is_empty())
+                    .unwrap_or(container);
+            }
             settings.set_container(container);
             let codecs = export::offered(container);
             if let Some(&first) = codecs.first()

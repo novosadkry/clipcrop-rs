@@ -15,9 +15,11 @@ const MOST_PAGES = 90;
 const RUN_UP = 0.5;
 /**
  * How far the times in the file may be from what the samples add up to, in seconds.
- * Files round them. If it is more, sound is missing or a clock was slow.
+ * Files round them, and browsers record pieces of 60 ms with times that jump by 10 ms. If
+ * it is more, sound is missing or a clock was slow. Half a piece is always too much for
+ * one that is missing.
  */
-const MOST_DRIFT = 0.01;
+const DRIFT = { least: 0.01, most: 0.03 };
 
 export class SoundReader {
   readonly #clip: Clip;
@@ -26,10 +28,10 @@ export class SoundReader {
   /** The last one used is at the end. */
   readonly #pages = new Map<number, Page>();
   /**
-   * Where pieces were put that reach from one page into the next, by their time in the
-   * file. Both pages must have them at the same sample, or there is a click.
+   * The piece that reaches into a page from the one before it: its time in the file, and
+   * where it was put. Both pages must have it at the same sample, or there is a click.
    */
-  readonly #joins = new Map<number, number>();
+  readonly #joins = new Map<number, { time: number; at: number }>();
   /** Reading is done one after the other. */
   #last: Promise<unknown> = Promise.resolve();
 
@@ -99,9 +101,16 @@ export class SoundReader {
       const time = sample.timestamp;
       const length = Math.round((sample.numberOfFrames * rate) / sample.sampleRate);
       let at = Math.round((time - this.#clip.zero) * rate);
-      if (expected !== null && Math.abs(at - expected) <= MOST_DRIFT * rate) at = expected;
-      at = this.#joins.get(time) ?? at;
-      if ((at <= start && start < at + length) || (at <= end && end < at + length)) this.#joins.set(time, at);
+      const drift = Math.min(Math.max(length / 2, DRIFT.least * rate), DRIFT.most * rate);
+      if (expected !== null && Math.abs(at - expected) <= drift) at = expected;
+      const before = this.#joins.get(number);
+      if (before?.time === time) at = before.at;
+      if (at <= end && end < at + length) {
+        const after = this.#joins.get(number + 1);
+        // After a seek back, the next page was read before this one. Then it does not fit.
+        if (after?.time !== time || after.at !== at) this.#pages.delete(number + 1);
+        this.#joins.set(number + 1, { time, at });
+      }
       this.#write(sample, page, at - start, layout);
       sample.close();
       expected = at + length;

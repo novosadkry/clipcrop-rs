@@ -53,6 +53,8 @@ type Make = string[] | ((made: (name: string) => Promise<string>) => Promise<str
 const CLIPS: Record<string, Make> = {
   // 30 fps with B-frames and a tone.
   'plain.mp4': [...lavfi(numbered('320x180', 30)), ...TONE, '-t', '4', ...H264, '-bf', '3', '-g', '45', '-c:a', 'aac'],
+  // With its index at the front.
+  'plain-front.mp4': async (made) => ['-i', await made('plain.mp4'), '-c', 'copy', '-movflags', '+faststart'],
   'silent.mp4': [...lavfi(numbered('320x180', 30)), '-t', '4', ...H264, '-bf', '3', '-g', '45'],
   // Uncompressed sound that tells its time.
   'ramp.mov': [...lavfi(numbered('320x180', 30)), ...RAMP, '-t', '4', ...H264, '-g', '30', '-c:a', 'pcm_f32le'],
@@ -64,6 +66,26 @@ const CLIPS: Record<string, Make> = {
   'fast240.mp4': [...lavfi(numbered('160x96', 240)), '-t', '3', ...H264],
   'uneven.mp4': [...lavfi(UNEVEN), ...TONE, '-t', '8', '-fps_mode', 'passthrough', ...H264, '-c:a', 'aac'],
   'uneven-silent.mp4': [...lavfi(UNEVEN), '-t', '8', '-fps_mode', 'passthrough', ...H264],
+  // A quarter of 60 pictures a second, and twice as many. Noise needs many bits.
+  'sparse.mp4': [
+    ...lavfi("testsrc2=size=640x360:rate=60,noise=alls=20:allf=t,select='lt(random(0),0.25)'"), '-t', '6', '-fps_mode', 'passthrough', ...H264,
+  ],
+  // Half a second of pictures at 60 fps, then a pause of 1.5 s.
+  'pauses.mp4': [
+    ...lavfi("testsrc2=size=640x360:rate=60,noise=alls=20:allf=t,select='lt(mod(n,120),30)'"), '-t', '8', '-fps_mode', 'passthrough', ...H264,
+  ],
+  'fast.mp4': [...lavfi('testsrc2=size=640x360:rate=120,noise=alls=20:allf=t'), '-t', '2', ...H264],
+  // Every other step is 19 ms, with 45 fps on average.
+  'too-fast.mp4': [
+    ...lavfi(`${numbered('160x96', 48)},settb=1/90000,setpts='(floor(N/2)*0.044+mod(N\\,2)*0.019)/TB'`), '-t', '2',
+    '-fps_mode', 'passthrough', '-enc_time_base', '1:90000', ...H264,
+  ],
+  // Six pictures at 60 fps, and the next one after 3 s.
+  'pause.mp4': [
+    ...lavfi(`${numbered('160x96', 60)},settb=1/90000,setpts='if(lt(N\\,6)\\,N/60\\,3)/TB'`), '-frames:v', '7',
+    '-fps_mode', 'passthrough', '-enc_time_base', '1:90000', ...H264,
+  ],
+  'dark.mp4': [...lavfi('color=black:size=320x180:rate=30,drawbox=x=iw/2:color=0x0a0a0a:t=fill'), '-t', '0.5', ...H264],
   'one.mp4': [...lavfi(numbered('160x96', 25)), '-frames:v', '1', ...H264],
   'half.mp4': [...lavfi(numbered('160x96', 30)), ...TONE, '-t', '0.5', ...H264, '-c:a', 'aac'],
   // The sound goes on after the last picture.
@@ -125,8 +147,22 @@ const CLIPS: Record<string, Make> = {
     writeFileSync(list, `file '${part}'\n`.repeat(12));
     return ['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy'];
   },
+  // Half as large after a second.
+  'resized.ts': async () => {
+    const parts = ['640x360', '320x180'].map((size) =>
+      helper(`resized-${size}.ts`, [...lavfi(QUARTERS), '-t', '1', '-vf', `scale=${size.replace('x', ':')}`, ...H264]),
+    );
+    const list = clip('resized.txt');
+    writeFileSync(list, (await Promise.all(parts)).map((part) => `file '${part}'\n`).join(''));
+    return ['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy'];
+  },
   'damaged-aac.mp4': async (made) => ['-i', await made('ramp-aac.mp4'), '-c', 'copy', '-bsf:a', damage(100)],
   'ramp-aac.mp4': [...SMALL, ...TONE, '-t', '4', ...H264, '-c:a', 'aac'],
+  // The times of the sound jump from piece to piece, as in recordings of a browser.
+  'jumpy.mkv': [
+    ...SMALL, ...TONE, '-t', '4', ...H264, '-c:a', 'libopus', '-frame_duration', '60',
+    '-bsf:a', 'setts=ts=PTS+if(N\\,if(mod(N\\,2)\\,576\\,-576)\\,0)',
+  ],
   // 440 Hz in the middle, 1000 Hz at the back.
   'middle.mp4': [
     ...SMALL, ...lavfi("aevalsrc='0|0|0.4*sin(2*PI*440*t)|0.4*sin(2*PI*1000*t)':channel_layout=4.0:sample_rate=48000"),
@@ -169,6 +205,12 @@ const CLIPS: Record<string, Make> = {
   'hdr.mp4': [
     ...lavfi(numbered('160x96', 30)), '-t', '0.5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p10le',
     '-colorspace', 'bt2020nc', '-color_primaries', 'bt2020', '-color_trc', 'smpte2084',
+  ],
+  // The white of a normal picture, 203 cd/m2.
+  'hdr-usual.mp4': [
+    ...lavfi('testsrc2=size=640x360:rate=30'), '-t', '0.5',
+    '-vf', 'format=gbrp,zscale=pin=bt709:tin=bt709:p=bt2020:t=smpte2084:m=bt2020nc:r=tv:npl=203,format=yuv420p10le',
+    '-c:v', 'libx264', '-crf', '10', '-colorspace', 'bt2020nc', '-color_primaries', 'bt2020', '-color_trc', 'smpte2084',
   ],
   'hdr-turned.mp4': async (made) => ['-display_rotation', '180', '-i', await made('hdr.mp4'), '-c', 'copy'],
   'interlaced.ts': [

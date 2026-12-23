@@ -109,6 +109,6 @@ export class PictureStream {
     }
     this.#room--;
     const time = sample.timestamp - this.#clip.zero;
-    this.#receiver.picture(Math.max(time, 0), this.#painter.paint(sample));
+    this.#receiver.picture(Math.max(time, 0), await this.#painter.paint(sample));
   }
 }

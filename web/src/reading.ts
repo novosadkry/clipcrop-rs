@@ -29,6 +29,7 @@ export class Reading {
   /** Something was damaged and left out. */
   hasSkipped = false;
   readonly #video: InputVideoTrack;
+  readonly #needsSoftware: boolean;
   readonly #from: number;
   #samples: AsyncGenerator<VideoSample, void, unknown> | null = null;
   #isClosed = false;
@@ -36,8 +37,12 @@ export class Reading {
   /** Begins with the picture that is on the screen at a time in the file. */
   constructor(source: Source, from: number) {
     this.#video = source.video;
-    this.isSoftware = source.isSoftware;
+    this.isSoftware = this.#needsSoftware = source.isSoftware;
     this.#from = from;
+  }
+
+  get isClosed(): boolean {
+    return this.#isClosed;
   }
 
   /** Closes the decoder at once, even while it works. */
@@ -81,7 +86,8 @@ export class Reading {
         }
         firstError ??= error;
         if (failures === 1 && !this.isSoftware) {
-          this.isSoftware = true;
+          // Without a software decoder, as for HEVC, the graphics card gets a second try.
+          this.isSoftware = await this.#hasSoftware();
           continue;
         }
         // It is damaged, so go on at the next keyframe.
@@ -92,11 +98,20 @@ export class Reading {
         if (!key && last === -Infinity) throw firstError;
         next = key && key.timestamp;
         failures = 0;
+        // It was not the fault of the graphics card, which is faster.
+        this.isSoftware = this.#needsSoftware;
       } finally {
         // Also when nobody wants more pictures. A graphics card has few decoders.
         void this.#samples.return();
       }
     }
+  }
+
+  async #hasSoftware(): Promise<boolean> {
+    const config = await this.#video.getDecoderConfig();
+    if (!config) return false;
+    const { supported } = await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration: 'prefer-software' });
+    return supported === true;
   }
 
   /** The last picture before a time that can be decoded, however much is damaged. */

@@ -1,6 +1,7 @@
 // What the Rust code calls. `src/web/bridge.rs` declares the same functions.
+import { Exporter } from './exporter.ts';
 import { Media } from './media.ts';
-import type { Info } from './messages.ts';
+import type { Info, Order } from './messages.ts';
 import { Player } from './player.ts';
 import { Screen } from './screen.ts';
 
@@ -11,6 +12,7 @@ export class Engine {
   readonly player: Player;
   readonly #canvas: HTMLCanvasElement;
   readonly #media: Media;
+  readonly #exporter = new Exporter(() => this.#wake());
   readonly #screen = new Screen();
   /** Files by the path that Rust knows. The folder is a number, so that it is unique. */
   readonly #files = new Map<string, File>();
@@ -135,5 +137,34 @@ export class Engine {
 
   step(forward: boolean, isRepeat: boolean): void {
     this.player.step(forward, isRepeat);
+  }
+
+  // Exports
+
+  tryEncoders(): Promise<string> {
+    return this.#exporter.tryEncoders();
+  }
+
+  /** Takes an `Order` as JSON. Returns the size and a warning as JSON, or nothing if it was cancelled. */
+  async export(order: string): Promise<string | undefined> {
+    const wanted = JSON.parse(order) as Order;
+    const file = this.#files.get(wanted.path);
+    if (!file) throw new Error('The clip is gone.');
+    // Playing and drawing would take time from the export.
+    this.player.setPaused(true);
+    const saved = await this.#exporter.export(wanted, file);
+    return saved && JSON.stringify(saved);
+  }
+
+  exportProgress(): string {
+    return JSON.stringify(this.#exporter.progress);
+  }
+
+  cancelExport(): void {
+    this.#exporter.cancel();
+  }
+
+  download(name: string): void {
+    this.#exporter.download(name);
   }
 }

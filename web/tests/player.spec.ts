@@ -447,12 +447,12 @@ test('keeps the picture while the page is hidden', async ({ page }) => {
       Object.defineProperty(document, 'hidden', { value: isHidden, configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
     }, isHidden);
-  await page.waitForTimeout(500);
+  await page.waitForFunction(() => spy.shown.length > 10);
   await hide(true);
   const before = await page.evaluate(() => spy.number());
   expect(await watch(page, 500)).toEqual([]);
+  await page.evaluate(() => (spy.shown = []));
   await hide(false);
-  const after = await watch(page, 500);
-  expect(after[0]! - before).toBeLessThan(5);
-  expect(after.length).toBeGreaterThan(8);
+  await page.waitForFunction(() => spy.shown.length > 8);
+  expect((await page.evaluate(() => spy.shown[0]!.number)) - before).toBeLessThan(5);
 });

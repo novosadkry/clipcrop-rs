@@ -1,7 +1,7 @@
 // What the media worker makes of files with gaps, damage and other trouble.
 import { copyFileSync, rmSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { breakDecoder, decode, startEmpty } from './app.ts';
+import { breakDecoder, decode, patchWorker, startEmpty } from './app.ts';
 import { BURSTS, clip } from './clips.ts';
 
 test.beforeEach(({ page }) => startEmpty(page));
@@ -57,13 +57,14 @@ test('loses only the damaged packet of sound', async ({ page }) => {
 
 test('joins pages of sound without a click', async ({ page }) => {
   // The times in an MKV file are rounded to a thousandth of a second.
-  for (const name of ['plain.mkv', 'plain.mp4', 'plain.ts']) {
-    for (const from of [0.5, 1.5, 2.5]) {
-      const [sound] = (await decode(page, clip(name), { sound: [from, 1] })).sound;
+  for (const name of ['plain.mkv', 'plain.mp4', 'plain.ts', 'jumpy.mkv']) {
+    // Also if the player went back, so that later pages were read first.
+    for (const [from, before] of [[0.5, []], [1.5, []], [2.5, []], [2.5, [3, 2]], [1.5, [3, 2, 1]]] as const) {
+      const [sound] = (await decode(page, clip(name), { sound: [from, 1], before: [...before] })).sound;
       // A tone of 440 Hz changes by at most 0.0072 of its height from one sample to the next.
       const height = Math.max(...sound!);
       const largest = Math.max(...sound!.map((value, index) => (index ? Math.abs(value - sound![index - 1]!) : 0)));
-      expect(largest / height, `${name} from ${from}`).toBeLessThan(0.065);
+      expect(largest / height, `${name} from ${from} after ${before}`).toBeLessThan(0.065);
     }
   }
 });
@@ -80,6 +81,29 @@ test('puts the middle channel of AAC on both sides', async ({ page }) => {
     expect(strength(channel, 440)).toBeCloseTo(0.4 * Math.SQRT1_2, 1);
     expect(strength(channel, 1000)).toBeCloseTo(0.4 * Math.SQRT1_2, 1);
   }
+});
+
+test('believes the decoder and not the file about the kind of sound', async ({ page }) => {
+  // HE-AAC in a transport stream names half of its rate, and one channel for two.
+  await patchWorker(page, 'media', `{
+    const Decoder = AudioDecoder;
+    globalThis.AudioDecoder = class extends Decoder {
+      constructor({ output, error }) {
+        super({ error, output(piece) {
+          const { numberOfFrames: count, sampleRate, timestamp } = piece;
+          const half = new Float32Array(count);
+          piece.copyTo(half, { planeIndex: 0, format: 'f32-planar' });
+          piece.close();
+          const data = new Float32Array(4 * count);
+          for (let i = 0; i < 2 * count; i++) data[i] = data[2 * count + i] = half[i >> 1];
+          output(new AudioData({ format: 'f32-planar', sampleRate: 2 * sampleRate, numberOfFrames: 2 * count, numberOfChannels: 2, timestamp, data }));
+        } });
+      }
+    };
+  }\n`);
+  const { info, bursts } = await decode(page, clip('aac.ts'), { sound: [0, 6] });
+  expect(info.sound).toEqual({ rate: 96000, channels: 2 });
+  expectTimes(bursts, BURSTS.map((time) => time + info.firstFrame).filter((time) => time < 5.9), 0.012);
 });
 
 test('names the first sound of a transport stream if it cannot be played', async ({ page }) => {

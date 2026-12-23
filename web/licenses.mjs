@@ -8,6 +8,15 @@ const read = (path) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n').trim(
 const isLicense = (name) => /^(licen[sc]e|copying|copyright|notice|unlicense)/i.test(name);
 const entry = (names, text) => `${'='.repeat(80)}\n${names}\n${'='.repeat(80)}\n\n${text}\n`;
 
+/** What else a library contains, and where its source is. From the library's README. */
+const CONTENTS = {
+  '@mediabunny/aac-encoder': [
+    'Contains parts of FFmpeg, unchanged, under the LGPL 2.1 or later. Source:',
+    'https://github.com/FFmpeg/FFmpeg/tree/60a2818f76dcd1fee3155b1791304af104a0fc1b',
+    'The README of the package says how to build it.',
+  ],
+};
+
 /** The Rust libraries. Many share the same text, so each text is written once. */
 function crates() {
   const { packages } = JSON.parse(execFileSync('cargo', [
@@ -36,10 +45,19 @@ function crates() {
 function modules() {
   return Object.entries(JSON.parse(read('package.json')).dependencies).map(([name, version]) => {
     const folder = join('node_modules', name);
-    const file = readdirSync(folder).find(isLicense);
-    if (!file) throw new Error(`Found no license of ${name}.`);
+    const files = readdirSync(folder, { withFileTypes: true })
+      .filter((file) => file.isFile() && isLicense(file.name))
+      .map((file) => join(folder, file.name));
+    if (files.length === 0) throw new Error(`Found no license of ${name}.`);
+    // Those of what a library contains.
+    const others = join(folder, 'licenses');
+    if (existsSync(others)) {
+      const inside = readdirSync(others, { recursive: true, withFileTypes: true }).filter((file) => file.isFile());
+      files.push(...inside.map((file) => join(file.parentPath, file.name)).sort());
+    }
     const source = `https://www.npmjs.com/package/${name}/v/${version}`;
-    return entry(`${name} ${version}, unchanged. Source: ${source}`, read(join(folder, file)));
+    const contents = CONTENTS[name] ?? [];
+    return entry([`${name} ${version}, unchanged. Source: ${source}`, ...contents].join('\n'), files.map(read).join('\n\n'));
   });
 }
 

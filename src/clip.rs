@@ -54,6 +54,7 @@ pub struct ClipInfo {
 
 /// How to reach a point in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Browsers do not need the others.
 pub enum Seeking {
     Exact,
     /// A seek may land after the keyframe it needs, so seek further back. MPEG

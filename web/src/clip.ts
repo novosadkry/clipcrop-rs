@@ -1,5 +1,6 @@
 // Opens a clip and finds out what the app has to know about it. Runs in the worker.
 import {
+  AudioSampleSink,
   BlobSource,
   EncodedPacketSink,
   Input,
@@ -40,6 +41,8 @@ interface Draw {
   mirrored: boolean;
   /** There is something to do. */
   needed: boolean;
+  /** The file names no colours, so this is a guess. */
+  isGuess: boolean;
 }
 
 const DESKTOP = 'The ClipCrop app for Windows can.';
@@ -78,7 +81,8 @@ async function describe(file: File, input: Input): Promise<Clip> {
   const storedHeight = await video.getCodedHeight();
   const colour = await video.getColorSpace();
   const hasMatrix = colour.matrix != null;
-  if (!hasMatrix && storedWidth < 1280 && storedHeight < 577) {
+  const isGuess = !hasMatrix && storedWidth < 1280 && storedHeight < 577;
+  if (isGuess) {
     // Players take BT.601 for a picture of this size, but Mediabunny takes BT.709. It
     // hands out the object that it uses itself.
     const config = await video.getDecoderConfig();
@@ -145,8 +149,10 @@ async function describe(file: File, input: Input): Promise<Clip> {
       crop,
       rotation,
       mirrored,
-      // Only a canvas turns HDR into colours that a normal screen can show.
-      needed: crop !== null || !squarePixels || rotated || alpha || hdr,
+      // Only a canvas turns HDR and other wide colours into those of a normal screen. A
+      // texture does it with some graphics cards and not with others.
+      needed: crop !== null || !squarePixels || rotated || alpha || hdr || !isUsual(colour.primaries),
+      isGuess,
     },
     info: {
       videoIndex: (await input.getVideoTracks()).indexOf(video),
@@ -167,10 +173,27 @@ async function describe(file: File, input: Input): Promise<Clip> {
       secondFrame: first.second ?? first.time + frame,
       lastFrame,
       nextToLastFrame: end ? end.previous : lastFrame - frame > first.time - 0.4 * frame ? lastFrame - frame : null,
-      sound: audio && { rate: await audio.getSampleRate(), channels: await audio.getNumberOfChannels() },
+      sound: audio && (await listen(audio)),
       silent: unknown ?? (sound && !audio ? await nameCodec(sound) : null),
     },
   };
+}
+
+/**
+ * The rate and the channels that the decoder gives. For AAC, files may name only half of
+ * both, because a part of the sound is hidden from old players.
+ */
+async function listen(audio: InputAudioTrack): Promise<{ rate: number; channels: number }> {
+  try {
+    for await (const sample of new AudioSampleSink(audio).samples()) {
+      const { sampleRate: rate, numberOfChannels: channels } = sample;
+      sample.close();
+      return { rate, channels };
+    }
+  } catch {
+    // The start is damaged.
+  }
+  return { rate: await audio.getSampleRate(), channels: await audio.getNumberOfChannels() };
 }
 
 /** The first video track that is not cover art. */
@@ -255,8 +278,28 @@ async function lastPictures(
   return { last: last.time, length: last.length, previous: earlier.at(-1)?.time ?? null };
 }
 
+/** Whether these primaries are so close to those of a screen that nothing converts them. */
+function isUsual(primaries: string | null | undefined): boolean {
+  return primaries == null || primaries === 'bt709' || primaries === 'smpte170m';
+}
+
 function nearestEven(value: number): number {
   return Math.round(value / 2) * 2;
+}
+
+/**
+ * Firefox does not listen to the decoder's settings about colours, and takes BT.709 for a
+ * clip without any. This makes a frame with those of a small clip. Closes the other one.
+ */
+async function rebuild(frame: VideoFrame): Promise<VideoFrame> {
+  const { format, timestamp, visibleRect, colorSpace } = frame;
+  if (!format || !visibleRect) return frame;
+  const bytes = new Uint8Array(frame.allocationSize());
+  await frame.copyTo(bytes);
+  frame.close();
+  const { width: codedWidth, height: codedHeight } = visibleRect;
+  const usual = { ...colorSpace.toJSON(), matrix: 'smpte170m' } as const;
+  return new VideoFrame(bytes, { format, codedWidth, codedHeight, timestamp, colorSpace: usual, transfer: [bytes.buffer] });
 }
 
 /**
@@ -265,26 +308,29 @@ function nearestEven(value: number): number {
  */
 export class Painter {
   readonly #draw: Draw;
+  readonly #keepsAlpha: boolean;
   #context: OffscreenCanvasRenderingContext2D | null = null;
 
-  constructor(clip: Clip) {
+  constructor(clip: Clip, keepsAlpha = false) {
     this.#draw = clip.draw;
+    this.#keepsAlpha = keepsAlpha;
   }
 
-  paint(sample: VideoSample): VideoFrame {
-    const stored = sample.toVideoFrame();
+  async paint(sample: VideoSample): Promise<VideoFrame> {
+    let stored = sample.toVideoFrame();
     const timestamp = stored.timestamp;
     const { width, height } = sample.visibleRect;
     sample.close();
-    const { needed, crop, rotation, mirrored, ...shown } = this.#draw;
-    if (!needed) return stored;
+    const { needed, isGuess, crop, rotation, mirrored, ...shown } = this.#draw;
+    if (isGuess && navigator.userAgent.includes('Firefox')) stored = await rebuild(stored);
+    // In a recording of a window that was resized, some pictures have another size.
+    if (!needed && width === shown.width && height === shown.height) return stored;
 
-    this.#context ??= new OffscreenCanvas(shown.width, shown.height).getContext('2d', { alpha: false })!;
+    this.#context ??= new OffscreenCanvas(shown.width, shown.height).getContext('2d', { alpha: this.#keepsAlpha })!;
     const context = this.#context;
-    // Transparent parts are black, as on the desktop.
     context.resetTransform();
-    context.fillStyle = 'black';
-    context.fillRect(0, 0, shown.width, shown.height);
+    // Without alpha this makes it black. Transparent parts are, as on the desktop.
+    context.clearRect(0, 0, shown.width, shown.height);
     context.translate(shown.width / 2, shown.height / 2);
     if (mirrored) context.scale(-1, 1);
     context.rotate((rotation * Math.PI) / 180);
