@@ -89,7 +89,7 @@ One binary crate.
 | `probe.rs` | `ffprobe` JSON into a `ClipInfo` |
 | `export.rs` | Builds FFmpeg arguments (pure) and runs the process |
 
-Dependencies, with versions current on 2026-12-22: `eframe` 0.38.1 (feature `glow`, without `wgpu`), `libmpv2` 7.0.1, `rfd` 0.18.0, `arboard` 3.7.0 (clipboard file list), `serde`, `serde_json`. Use `eframe::glow` for OpenGL calls. Ask before adding others.
+Dependencies, with versions current on 2026-12-22: `eframe` 0.38.1 (feature `glow`, without `wgpu`, and `system_fonts`, so that file names in other scripts such as Chinese, Japanese and Arabic are readable in messages), `libmpv2` 7.0.1, `rfd` 0.18.0, `arboard` 3.7.0 (clipboard file list), `serde`, `serde_json`. Use `eframe::glow` for OpenGL calls. Ask before adding others.
 
 ### Preview
 
