@@ -2,38 +2,44 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::{
-    egui,
-    wasm_bindgen::{JsCast as _, JsValue},
-    web_sys,
-};
+use eframe::{egui, web_sys};
+use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
 
-use super::{App, Mailbox, Message, export::Progress, probe, settings::Job};
+use super::{
+    App, Mailbox, Message,
+    bridge::{self, Engine},
+    export::Progress,
+    probe,
+    settings::Job,
+};
 
 /// The `id` of the canvas in `web/index.html`.
 const CANVAS: &str = "clipcrop";
 const NOT_YET: &str = "ClipCrop cannot do that in a browser yet.";
+const NO_FILES: &str = "The clipboard holds no files. Copy a video file first.";
 
 /// Starts the app in the page's canvas. It runs until the page is closed.
 pub fn run() -> eframe::Result {
+    // After a panic nothing works any more, but the last picture stays.
+    std::panic::set_hook(Box::new(|info| {
+        Engine::stop(&format!(
+            "ClipCrop stopped working. Reload the page to go on.\n\n{info}"
+        ));
+    }));
     wasm_bindgen_futures::spawn_local(async {
-        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-            return;
-        };
-        if let Err(error) = start(&document).await
-            && let Some(body) = document.body()
-        {
+        if let Err(error) = start().await {
             // Without a canvas there is nowhere else to show it.
-            let error = error.as_string().unwrap_or_else(|| format!("{error:?}"));
-            body.set_text_content(Some(&format!("ClipCrop could not start: {error}")));
+            let error = bridge::describe(&error);
+            Engine::stop(&format!("ClipCrop could not start: {error}"));
         }
     });
     Ok(())
 }
 
-async fn start(document: &web_sys::Document) -> Result<(), JsValue> {
-    let canvas = document
-        .get_element_by_id(CANVAS)
+async fn start() -> Result<(), JsValue> {
+    let canvas = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(CANVAS))
         .and_then(|element| element.dyn_into::<web_sys::HtmlCanvasElement>().ok())
         .ok_or("The page has no canvas.")?;
     let runner = eframe::WebRunner::new();
@@ -41,7 +47,12 @@ async fn start(document: &web_sys::Document) -> Result<(), JsValue> {
         .start(
             canvas,
             eframe::WebOptions::default(),
-            Box::new(|context| Ok(Box::new(App::new(context)?))),
+            Box::new(|context| {
+                let egui = context.egui_ctx.clone();
+                let wake = Closure::<dyn Fn()>::new(move || egui.request_repaint());
+                Engine::start(&wake.into_js_value());
+                Ok(Box::new(App::new(context)?))
+            }),
         )
         .await?;
     // It lives as long as the page.
@@ -59,16 +70,21 @@ pub fn set_title(_context: &egui::Context, title: String) {
 
 /// Asks for a video. `Message::Picked` has the answer.
 pub fn choose_video(_folder: Option<&Path>, _frame: &eframe::Frame, mailbox: &Mailbox) {
-    mailbox.send(Message::Picked(None));
-    mailbox.send(Message::Pasted(Err(NOT_YET.to_owned())));
+    let mailbox = mailbox.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let path = Engine::choose_file().await.as_string();
+        mailbox.send(Message::Picked(path.map(PathBuf::from)));
+    });
 }
 
 /// The files that were just dropped on the page.
 pub fn dropped(context: &egui::Context) -> Vec<PathBuf> {
-    context.input(|input| {
-        let files = input.raw.dropped_files.iter();
-        files.map(|file| file.path().to_path_buf()).collect()
-    })
+    let files = context.input(|input| input.raw.dropped_files.clone());
+    files
+        .iter()
+        .filter_map(|file| file.web_file())
+        .map(|file| Engine::add_file(file).into())
+        .collect()
 }
 
 /// Reads what the app needs to know about a clip. `Message::Probed` has the
@@ -80,9 +96,20 @@ pub fn start_probe(number: u64, path: PathBuf, mailbox: &Mailbox) {
     });
 }
 
-/// Nothing to do: the browser turns these keys into events of their own, which
-/// eframe passes on.
-pub fn clipboard_shortcuts(_context: &egui::Context, _mailbox: &Mailbox) {}
+/// Opens pasted files. The browser hands them out with an event of its own, and other
+/// keys such as Ctrl+C reach egui through eframe.
+pub fn clipboard_shortcuts(context: &egui::Context, mailbox: &Mailbox) {
+    let pasted = Engine::take_pasted();
+    if !pasted.is_empty() {
+        let paths = pasted.into_iter().map(PathBuf::from).collect();
+        mailbox.send(Message::Pasted(Ok(paths)));
+        return;
+    }
+    let is_text = |event: &egui::Event| matches!(event, egui::Event::Paste(_));
+    if !context.text_edit_focused() && context.input(|input| input.events.iter().any(is_text)) {
+        mailbox.send(Message::Pasted(Err(NO_FILES.to_owned())));
+    }
+}
 
 // Exporting
 

@@ -1,0 +1,21 @@
+{
+  "name": "clipcrop-web",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "wasm": "node build-wasm.mjs",
+    "check": "tsc --noEmit",
+    "build": "npm run wasm && npm run check && vite build && node licenses.mjs",
+    "dev": "npm run wasm -- --dev && vite",
+    "test": "playwright test --trace off"
+  },
+  "dependencies": {
+    "mediabunny": "1.66.8"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.5"
+  }
+}

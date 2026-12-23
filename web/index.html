@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ClipCrop</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #1b1b1b;
+        color: #ccc;
+        font: 16px system-ui, sans-serif;
+      }
+      #clipcrop {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #message {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        padding: 2rem;
+        text-align: center;
+        pointer-events: none;
+      }
+      #message:empty {
+        display: none;
+      }
+      #message.stopped {
+        background: rgb(0 0 0 / 80%);
+        pointer-events: auto;
+      }
+    </style>
+    <link rel="license" href="licenses.txt" />
+  </head>
+  <body>
+    <canvas id="clipcrop"></canvas>
+    <div id="message" role="status">Loading…</div>
+    <noscript>ClipCrop needs JavaScript.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

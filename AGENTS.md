@@ -12,6 +12,7 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 - M4: implemented. The owner still has to try the zip on a PC without FFmpeg and mpv.
 - W0: skipped by the owner. The speed in browsers was never measured on a real PC.
 - W1: implemented. The owner still has to check playback and run the GPU tests on their PC. Neither was done before the split, so if one fails, compare with commit d06c9fd.
+- W2: implemented. The owner still has to check smooth playback with sound, and opening by dialog, drop and Ctrl+V, in Chrome or Edge on their PC. Also one interlaced and one HDR clip.
 
 Update this section when a milestone is done.
 
@@ -45,15 +46,17 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch-windows.ps1
 
 `scripts\package-windows.ps1` builds the release zip in `target\package`.
 
-The browser speed test is in `web/spike`. To run it, install FFmpeg and `wasm-bindgen-cli` 0.2.130, then:
+The web version is in `web`. It needs Node.js, FFmpeg, `rustup target add wasm32-unknown-unknown` and `cargo install wasm-bindgen-cli --version 0.2.130 --locked`:
 
 ```
-rustup target add wasm32-unknown-unknown
-cd web/spike
+cd web
 npm ci
-node build.mjs
-node test.mjs
+npm run dev          # quick build, then a server that shows changes at once
+npm run build        # what gets published, in web/dist
+npm test             # needs web/dist
 ```
+
+The tests play clips in real time in Chromium, which draws without a graphics card. Next to a heavy build they fail. `npx playwright install chromium` gets the browser, unless the cloud has one.
 
 To check that Windows code compiles from Linux: `rustup target add x86_64-pc-windows-msvc`, then `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`.
 
@@ -66,7 +69,7 @@ Cloud machines probably have no NVIDIA GPU and run Linux. You cannot confirm the
 - Playback, drag and drop, or Ctrl+V on Windows
 - The web version's speed, sound, hardware codecs or installation in a real browser
 
-Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1, M3 and W1 are not done until the owner confirms them.
+Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1, M3, W1 and W2 are not done until the owner confirms them.
 
 ## Rules
 

@@ -380,6 +380,23 @@ Never use `showSaveFilePicker`, the browser's "Save as". It empties an existing 
 - Mediabunny picks H.264 level 4.0 for 1080p at any frame rate, so name the full codec string. Its `quality` option, and `quantizer` next to `bitrate`, fall back to a bitrate without saying so. `quantizer` alone fails instead. Firefox accepts a constant quality but ignores it.
 - MKV rounds times to 1 ms, so take the frame rate from the average distance of frames.
 
+### Playback
+
+The rules are those of the desktop player in section 2. What is different in a browser:
+
+- **Pictures.** `media.worker.ts` decodes. The page asks for at most 6 pictures at a time and shows the last one that is due. Those for the next round of a loop are prepared 3 s before it begins. If they are not ready then, picture and sound wait together, so very short loops of clips that are slow to decode have a small break.
+- **Sound.** The worker decodes it second by second and puts every packet where its time in the file says, because browsers count samples and do not notice gaps. The page plays pieces of 0.25 s, prepared 1 s ahead. What is heard is the clock for the pictures.
+- **No sound device, or a late one.** After 0.5 s the pictures go on with the page's clock, and the sound joins them later without a break. Browsers allow no sound before the first click or key.
+- **Trouble with a decoder.** If the graphics card fails, the software decoder takes over at the same picture. Damaged parts are left out up to the next keyframe. Both need no action from the user.
+- **Odd clips.** Rotated, mirrored, cropped, transparent and HDR clips and those with oblong pixels are drawn into a canvas first. All others go to the graphics card as they are. Mediabunny does not report the crop and the exact pixel shape of a file, or sound in a transport stream that it does not know, so `container.ts` reads them.
+- **A hidden page** pauses.
+
+Limits:
+
+- A seek in a clip with few keyframes takes as long as decoding from the keyframe before it.
+- Pictures that an MP4's edit list cuts off at the end are shown.
+- Interlaced clips play without deinterlacing and without a notice.
+
 Dependencies:
 
 - npm, exact versions: `mediabunny` 1.66.8 and `@mediabunny/aac-encoder` 1.66.8 (MPL-2.0; the second contains LGPL code from FFmpeg, for browsers without an AAC encoder), `gifenc` 1.0.3 (MIT).
@@ -390,7 +407,7 @@ Dependencies:
 
 Finish and commit each before starting the next.
 
-- **W0, speed test.** `web/spike` was built to measure 4K60 playback and export on the owner's PC. The owner skipped the measurement on 2026-12-23, and work goes on with the egui texture. So the real speed in browsers is **unverified**. `web/spike` stays until W2 puts the app on the public page in its place, and is deleted then.
+- **W0, speed test.** Built to measure 4K60 playback and export on the owner's PC. The owner skipped the measurement on 2026-12-23, and work goes on with the egui texture. So the real speed in browsers is **unverified**. The test is in the history, up to commit d06c9fd in `web/spike`.
 - **W1, split the desktop code.** Shared code runs in both, and the browser's modules return errors. *Done when* every test still has its name and assertions and passes, clippy passes for `wasm32-unknown-unknown`, and the owner has run the GPU tests and checked playback.
 - **W2, playback and editing** in Chrome and Edge. *Done when* browser tests hit the exact numbered frame after seeks, steps and loops, for B-frames, variable frame rate, MKV and TS; rotated, mirrored, oblong-pixel, container-cropped and transparent clips, and clips with two sound tracks, show the right picture and track or are refused with a message; shortcuts work before the first click; and the owner confirms smooth playback with sound, and opening by dialog, drop and Ctrl+V.
 - **W3, MP4 export** in Chrome and Edge. *Done when* exports have exactly the selected frames, match an FFmpeg reference crop at SSIM 0.95, keep the colours of untagged and HDR clips close to section 4, and leave the source's checksum unchanged and nothing behind after a cancel or a closed tab; too little storage and closing the page are met with a warning; and the owner has run the export tests in installed Chrome and Edge, including HEVC and a file above 4 GB.

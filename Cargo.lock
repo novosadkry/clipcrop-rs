@@ -279,10 +279,12 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "eframe",
+ "js-sys",
  "libmpv2",
  "rfd",
  "serde",
  "serde_json",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
 ]
 

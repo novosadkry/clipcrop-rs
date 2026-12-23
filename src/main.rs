@@ -10,6 +10,9 @@ mod crop;
 mod selection;
 mod settings;
 
+#[cfg(target_arch = "wasm32")]
+#[path = "web/bridge.rs"]
+mod bridge;
 // Everything that a browser does in another way.
 #[cfg_attr(target_arch = "wasm32", path = "web/export.rs")]
 mod export;
