@@ -4,7 +4,6 @@ use std::{
     ffi::OsString,
     fmt,
     io::{self, BufRead as _, BufReader, Read},
-    ops::RangeInclusive,
     path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::{Mutex, MutexGuard, PoisonError},
@@ -12,17 +11,13 @@ use std::{
 };
 
 use super::{
-    crop::{Crop, auto_size},
+    clip::Seeking,
+    crop::Crop,
     player::LOOSE_SEEK_SECONDS,
-    probe::{ClipInfo, Seeking, start_error, tool_command, tool_path},
+    probe::{start_error, tool_command, tool_path},
+    settings::{Codec, Container, Job, lower_bitrate},
 };
 
-/// Below this the picture falls apart, so such an export is blocked.
-const MIN_VIDEO_BITRATE: f64 = 100_000.0;
-/// More than this is never needed, and encoders refuse much higher ones.
-const MAX_VIDEO_BITRATE: f64 = 100_000_000.0;
-/// Leaves room for the container and for encoders that overshoot.
-const SIZE_MARGIN: f64 = 0.97;
 /// GIF stores a frame's length in 1/100 s, and players slow down a frame that
 /// lasts only 1/100 s.
 const MAX_GIF_FPS: u32 = 50;
@@ -46,97 +41,12 @@ const COMMON_LAYOUT: &str = "aformat=channel_layouts=7.1|5.1|stereo|mono";
 const TO_SDR: &str = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
                       tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Container {
-    Mp4,
-    Mkv,
-    Mov,
-    WebM,
-    Gif,
-}
-
-impl Container {
-    pub const ALL: [Self; 5] = [Self::Mp4, Self::Mkv, Self::Mov, Self::WebM, Self::Gif];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Mp4 => "MP4",
-            Self::Mkv => "MKV",
-            Self::Mov => "MOV",
-            Self::WebM => "WebM",
-            Self::Gif => "GIF",
-        }
-    }
-
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Mp4 => "mp4",
-            Self::Mkv => "mkv",
-            Self::Mov => "mov",
-            Self::WebM => "webm",
-            Self::Gif => "gif",
-        }
-    }
-
-    /// The codecs it can hold, the default one first.
-    pub fn codecs(self) -> &'static [Codec] {
-        match self {
-            Self::Mp4 => &[Codec::H264, Codec::Hevc, Codec::Av1],
-            Self::Mkv => &[Codec::H264, Codec::Hevc, Codec::Av1, Codec::Vp9],
-            Self::Mov => &[Codec::H264, Codec::Hevc, Codec::ProRes],
-            Self::WebM => &[Codec::Av1, Codec::Vp9],
-            Self::Gif => &[Codec::Gif],
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Codec {
-    H264,
-    Hevc,
-    Av1,
-    Vp9,
-    ProRes,
-    Gif,
+/// The codecs that the export panel offers for a container, the default one first.
+pub fn offered(container: Container) -> &'static [Codec] {
+    container.codecs()
 }
 
 impl Codec {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::H264 => "H.264",
-            Self::Hevc => "HEVC",
-            Self::Av1 => "AV1",
-            Self::Vp9 => "VP9",
-            Self::ProRes => "ProRes",
-            Self::Gif => "GIF",
-        }
-    }
-
-    /// The values of `-cq` and `-crf`, lower is better. `None` if the codec has
-    /// no such setting.
-    pub fn quality_range(self) -> Option<RangeInclusive<u32>> {
-        match self {
-            Self::H264 | Self::Hevc => Some(1..=51),
-            Self::Av1 | Self::Vp9 => Some(1..=63),
-            Self::ProRes | Self::Gif => None,
-        }
-    }
-
-    fn default_quality(self) -> u32 {
-        match self {
-            Self::H264 => 21,
-            Self::Hevc => 24,
-            Self::Av1 => 30,
-            Self::Vp9 => 31,
-            Self::ProRes | Self::Gif => 0,
-        }
-    }
-
-    /// Whether an export can aim at a file size.
-    pub fn has_target_size(self) -> bool {
-        matches!(self, Self::H264 | Self::Hevc | Self::Av1)
-    }
-
     fn keeps_hdr(self) -> bool {
         matches!(self, Self::Hevc | Self::Av1)
     }
@@ -150,88 +60,6 @@ impl Codec {
             Self::Vp9 | Self::ProRes | Self::Gif => None,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Resolution {
-    /// The source's size for a zoom, otherwise the crop's.
-    Auto,
-    /// The other side follows the shape of the crop.
-    Height(u32),
-    Width(u32),
-}
-
-/// What the user chose in the export panel.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Settings {
-    pub container: Container,
-    pub codec: Codec,
-    pub quality: u32,
-    /// Aim at `megabytes` instead of a quality.
-    pub limit_size: bool,
-    pub megabytes: f64,
-    pub resolution: Resolution,
-    /// `None` keeps the source's.
-    pub fps: Option<u32>,
-    pub mute: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            container: Container::Mp4,
-            codec: Codec::H264,
-            quality: Codec::H264.default_quality(),
-            limit_size: false,
-            megabytes: 10.0,
-            resolution: Resolution::Auto,
-            fps: None,
-            mute: false,
-        }
-    }
-}
-
-impl Settings {
-    /// Changes the container, and what does not fit into it.
-    pub fn set_container(&mut self, container: Container) {
-        if container == self.container {
-            return;
-        }
-        if container == Container::Gif {
-            self.resolution = Resolution::Width(480);
-            self.fps = Some(15);
-        } else if self.container == Container::Gif {
-            self.resolution = Resolution::Auto;
-            self.fps = None;
-        }
-        self.container = container;
-        if !container.codecs().contains(&self.codec) {
-            self.set_codec(container.codecs()[0]);
-        }
-    }
-
-    pub fn set_codec(&mut self, codec: Codec) {
-        if codec != self.codec {
-            self.codec = codec;
-            self.quality = codec.default_quality();
-        }
-    }
-
-    /// The size limit in bytes, if there is one.
-    fn target_bytes(&self) -> Option<f64> {
-        (self.limit_size && self.codec.has_target_size()).then_some(self.megabytes * 1e6)
-    }
-}
-
-/// Everything one export needs to know.
-#[derive(Debug, Clone)]
-pub struct Job {
-    pub clip: ClipInfo,
-    pub crop: Crop,
-    /// Seconds. The end is exclusive.
-    pub start: f64,
-    pub end: f64,
-    pub settings: Settings,
 }
 
 /// How the work is split between the graphics card and the CPU.
@@ -264,42 +92,6 @@ impl fmt::Display for Route {
 }
 
 impl Job {
-    /// The size of the exported picture.
-    pub fn output_size(&self) -> (u32, u32) {
-        let (width, height) = auto_size(self.crop, self.clip.width, self.clip.height);
-        let follow = |side: u32, from: u32, to: u32| {
-            let other = f64::from(side) * f64::from(to) / f64::from(from);
-            ((other / 2.0).round() as u32 * 2).max(2)
-        };
-        match self.settings.resolution {
-            Resolution::Auto => (width, height),
-            Resolution::Height(side) => (follow(side, height, width), side),
-            Resolution::Width(side) => (side, follow(side, width, height)),
-        }
-    }
-
-    fn has_audio(&self) -> bool {
-        self.clip.has_audio && !self.settings.mute && self.settings.container != Container::Gif
-    }
-
-    /// The video bitrate that meets the target size, or `None` without one.
-    fn video_bitrate(&self) -> Option<f64> {
-        let audio = if self.has_audio() { 128_000.0 } else { 0.0 };
-        let bytes = self.settings.target_bytes()?;
-        let bitrate = bytes * 8.0 * SIZE_MARGIN / (self.end - self.start) - audio;
-        Some(bitrate.min(MAX_VIDEO_BITRATE))
-    }
-
-    /// Why this cannot be exported.
-    pub fn problem(&self) -> Option<&'static str> {
-        self.video_bitrate()
-            .is_some_and(|bitrate| bitrate < MIN_VIDEO_BITRATE)
-            .then_some(
-                "That is too small for this much video. \
-                 Select a shorter part or allow a larger file.",
-            )
-    }
-
     /// The fastest route that gives a correct result. A failure leads to the next
     /// route, but some mistakes go unnoticed: with everything on the GPU, FFmpeg
     /// crops a rotated clip in the wrong place and reports success.
@@ -738,6 +530,14 @@ pub struct Saved {
     pub warning: Option<String>,
 }
 
+impl Saved {
+    /// Its size and how it was made.
+    pub fn summary(&self) -> String {
+        let megabytes = self.bytes as f64 / 1e6;
+        format!("{megabytes:.2} MB, made on the {}", self.route)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Failure {
     Cancelled,
@@ -897,7 +697,7 @@ fn encode(
             return Ok((route, bytes, Some(warning.to_owned())));
         }
         second_try = true;
-        bitrate = bitrate.map(|rate| rate / excess * SIZE_MARGIN);
+        bitrate = bitrate.map(|rate| lower_bitrate(rate, excess));
     }
 }
 
@@ -1013,33 +813,20 @@ mod tests {
     };
 
     use super::super::{
+        clip::ClipInfo,
         probe::probe,
-        testing::{Clip, clip_info, ffmpeg, run as run_command, scratch_dir, ssim, stream_info},
+        settings::{Resolution, Settings},
+        testing::{
+            Clip, FULL_HD, crop, ffmpeg, job, run as run_command, scratch_dir, ssim, stream_info,
+        },
     };
     use super::*;
-
-    const FULL_HD: Crop = crop(0, 0, 1920, 1080);
-
-    const fn crop(x: u32, y: u32, w: u32, h: u32) -> Crop {
-        Crop { x, y, w, h }
-    }
 
     fn settings(container: Container, codec: Codec) -> Settings {
         let mut settings = Settings::default();
         settings.set_container(container);
         settings.set_codec(codec);
         settings
-    }
-
-    /// A job for a 1080p clip of 10 s that does not exist.
-    fn job(crop: Crop, settings: Settings) -> Job {
-        Job {
-            clip: clip_info(1920, 1080),
-            crop,
-            start: 2.0,
-            end: 5.0,
-            settings,
-        }
     }
 
     fn args(job: &Job, route: Route) -> String {
@@ -1462,73 +1249,12 @@ mod tests {
     }
 
     #[test]
-    fn a_large_target_size_does_not_ask_for_too_much() {
-        let mut job = job(FULL_HD, Settings::default());
-        job.settings.limit_size = true;
-        job.settings.megabytes = 10_000.0;
-        assert_eq!(job.video_bitrate(), Some(MAX_VIDEO_BITRATE));
-    }
-
-    #[test]
-    fn a_target_size_that_is_too_small_is_blocked() {
-        let mut job = job(FULL_HD, Settings::default());
-        assert_eq!(job.problem(), None);
-        job.settings.limit_size = true;
-        job.settings.megabytes = 0.08;
-        assert!(job.problem().is_some());
-        job.settings.mute = true;
-        assert_eq!(job.problem(), None);
-    }
-
-    #[test]
     fn mute_drops_the_audio() {
         let mut job = job(FULL_HD, Settings::default());
         job.settings.mute = true;
         let args = args(&job, Route::Cpu);
         assert_contains(&args, &[" -an "]);
         assert!(!args.contains("0:a") && !args.contains("-c:a"));
-    }
-
-    #[test]
-    fn output_sizes() {
-        let size = |crop, resolution| {
-            let settings = Settings {
-                resolution,
-                ..Settings::default()
-            };
-            job(crop, settings).output_size()
-        };
-        let zoom = crop(100, 100, 390, 218);
-        assert_eq!(size(zoom, Resolution::Auto), (1920, 1080));
-        // The shape of a zoom is the source's, not the slightly off crop's.
-        assert_eq!(size(zoom, Resolution::Height(720)), (1280, 720));
-        let tall = crop(0, 0, 608, 1080);
-        assert_eq!(size(tall, Resolution::Auto), (608, 1080));
-        assert_eq!(size(tall, Resolution::Height(2160)), (1216, 2160));
-        assert_eq!(size(tall, Resolution::Height(480)), (270, 480));
-        assert_eq!(size(tall, Resolution::Width(480)), (480, 852));
-        assert_eq!(
-            size(crop(0, 0, 16, 1080), Resolution::Height(480)),
-            (8, 480)
-        );
-    }
-
-    #[test]
-    fn changing_the_container_keeps_the_settings_valid() {
-        let mut settings = Settings::default();
-        settings.set_codec(Codec::Hevc);
-        assert_eq!(settings.quality, 24);
-        settings.quality = 18;
-        settings.set_container(Container::Mov);
-        assert_eq!((settings.codec, settings.quality), (Codec::Hevc, 18));
-        settings.set_container(Container::Gif);
-        assert_eq!(settings.codec, Codec::Gif);
-        assert_eq!(settings.resolution, Resolution::Width(480));
-        assert_eq!(settings.fps, Some(15));
-        settings.set_container(Container::WebM);
-        assert_eq!((settings.codec, settings.quality), (Codec::Av1, 30));
-        assert_eq!(settings.resolution, Resolution::Auto);
-        assert_eq!(settings.fps, None);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Throwaway: measures video in egui on the web. Deleted when W0 is decided.
+# Throwaway: measures video in egui on the web. Deleted when W2 replaces it, see SPEC.md.
 [package]
 name = "spike-shell"
 version = "0.0.0"

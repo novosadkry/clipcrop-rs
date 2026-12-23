@@ -2,11 +2,24 @@
 
 // A release build opens no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// The web version is not complete. Until milestone W4 it leaves some code unused.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+mod clip;
 mod crop;
+mod selection;
+mod settings;
+
+// Everything that a browser does in another way.
+#[cfg_attr(target_arch = "wasm32", path = "web/export.rs")]
 mod export;
+#[cfg_attr(target_arch = "wasm32", path = "web/files.rs")]
+mod files;
+#[cfg_attr(target_arch = "wasm32", path = "web/player.rs")]
 mod player;
+#[cfg_attr(target_arch = "wasm32", path = "web/probe.rs")]
 mod probe;
+
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
@@ -15,66 +28,32 @@ pub mod window_test;
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
-    thread::{self, JoinHandle},
+    sync::mpsc,
 };
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Ui,
-    ViewportCommand, pos2, vec2,
+    pos2, vec2,
 };
 
 use self::{
+    clip::ClipInfo,
     crop::{Area, Aspect, Crop, Cropper, Handle, View},
-    export::{Container, Failure, Job, Resolution, Saved, Settings},
-    player::{Controls, Player, Seek, Selection},
-    probe::ClipInfo,
+    export::{Failure, Saved},
+    player::{Controls, Player},
+    selection::{Seek, Selection},
+    settings::{Container, Job, Resolution, Settings},
 };
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-const PASTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::V);
-const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
-const CUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::X);
 
 const ERROR: Color32 = Color32::from_rgb(255, 120, 110);
 const ACCENT: Color32 = Color32::from_rgb(90, 170, 255);
 /// How close the pointer must be to grab a handle, in points.
 const GRAB_DISTANCE: f32 = 10.0;
-const VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "mkv", "mov", "webm", "avi", "m4v", "ts", "m2ts", "mts", "mpg", "mpeg", "wmv", "flv",
-    "ogv", "3gp", "gif",
-];
 
 fn main() -> eframe::Result {
-    let options = native_options();
-    let result = eframe::run_native(
-        "ClipCrop",
-        options,
-        Box::new(|context| Ok(Box::new(App::new(context)?))),
-    );
-    if let Err(error) = &result {
-        // Without a window there is nowhere else to show it.
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("ClipCrop")
-            .set_description(error.to_string())
-            .show();
-    }
-    result
-}
-
-fn native_options() -> eframe::NativeOptions {
-    eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([800.0, 520.0]),
-        // libmpv's render API cannot draw into wgpu.
-        renderer: eframe::Renderer::Glow,
-        // Otherwise egui swallows Ctrl+V when the clipboard holds files and no
-        // text. `App::shortcuts` handles these keys.
-        clipboard_shortcuts: false,
-        ..Default::default()
-    }
+    files::run()
 }
 
 /// A line of text under the toolbar.
@@ -83,7 +62,7 @@ struct Notice {
     is_error: bool,
 }
 
-/// Results from other threads.
+/// Results of work that does not block the UI.
 enum Message {
     /// The user closed the file dialog.
     Picked(Option<PathBuf>),
@@ -104,20 +83,15 @@ struct Mailbox {
 }
 
 impl Mailbox {
-    /// Runs `work` on its own thread and sends what it returns.
-    fn spawn(&self, work: impl FnOnce() -> Message + Send + 'static) -> JoinHandle<()> {
-        let mailbox = self.clone();
-        thread::spawn(move || {
-            // The receiver is gone only when the app is closing.
-            let _ = mailbox.sender.send(work());
-            mailbox.context.request_repaint();
-        })
+    fn send(&self, message: Message) {
+        // The receiver is gone only when the app is closing.
+        let _ = self.sender.send(message);
+        self.context.request_repaint();
     }
 }
 
 struct App {
     player: Player,
-    texture: egui::TextureId,
     mailbox: Mailbox,
     messages: mpsc::Receiver<Message>,
     clip: Option<Loaded>,
@@ -131,15 +105,10 @@ struct App {
     /// The views in the preview, from left to right.
     views: &'static [ViewMode],
     settings: Settings,
-    export: Option<Export>,
+    /// The export that is running.
+    export: Option<files::Running>,
     /// The last export since the clip was opened.
     saved: Option<Saved>,
-}
-
-/// An export that is running.
-struct Export {
-    control: Arc<export::Control>,
-    worker: JoinHandle<()>,
 }
 
 /// The open clip and its edits.
@@ -198,16 +167,9 @@ enum TimeTarget {
 impl App {
     fn new(context: &eframe::CreationContext<'_>) -> Result<Self, String> {
         context.egui_ctx.set_theme(egui::Theme::Dark);
-        let gl = context.gl.clone().ok_or("OpenGL is not available.")?;
-        let get_proc_address = context
-            .get_proc_address
-            .clone()
-            .ok_or("OpenGL is not available.")?;
-        let egui_ctx = context.egui_ctx.clone();
-        let player = Player::new(gl, get_proc_address, move || egui_ctx.request_repaint())?;
+        let player = Player::new(context)?;
         let (sender, messages) = mpsc::channel();
         Ok(Self {
-            texture: egui::TextureId::default(),
             player,
             mailbox: Mailbox {
                 sender,
@@ -249,9 +211,7 @@ impl App {
         self.is_opening = true;
         self.ignored_files = paths.len() - 1;
         self.notice = None;
-        let number = self.opening;
-        self.mailbox
-            .spawn(move || Message::Probed(number, probe::probe(&path)));
+        files::start_probe(self.opening, path, &self.mailbox);
     }
 
     fn show_open_dialog(&mut self, frame: &eframe::Frame) {
@@ -259,31 +219,8 @@ impl App {
             return;
         }
         self.dialog_open = true;
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("Open a video")
-            .add_filter("Videos", VIDEO_EXTENSIONS)
-            .add_filter("All files", &["*"])
-            .set_parent(frame);
-        if let Some(folder) = self.clip.as_ref().and_then(|clip| clip.info.path.parent()) {
-            dialog = dialog.set_directory(folder);
-        }
-        self.mailbox
-            .spawn(move || Message::Picked(dialog.pick_file()));
-    }
-
-    fn paste_files(&self) {
-        self.mailbox.spawn(|| {
-            Message::Pasted(
-                arboard::Clipboard::new()
-                    .and_then(|mut clipboard| clipboard.get().file_list())
-                    .map_err(|error| match error {
-                        arboard::Error::ContentNotAvailable => {
-                            "The clipboard holds no files. Copy a video file first.".to_owned()
-                        }
-                        error => format!("Could not read the clipboard: {error}"),
-                    }),
-            )
-        });
+        let folder = self.clip.as_ref().and_then(|clip| clip.info.path.parent());
+        files::choose_video(folder, frame, &self.mailbox);
     }
 
     fn handle_message(&mut self, message: Message) {
@@ -338,12 +275,10 @@ impl App {
                 is_error: false,
             });
         }
-        self.mailbox
-            .context
-            .send_viewport_cmd(ViewportCommand::Title(format!(
-                "{} - ClipCrop",
-                file_name(&clip.path)
-            )));
+        files::set_title(
+            &self.mailbox.context,
+            format!("{} - ClipCrop", file_name(&clip.path)),
+        );
         self.saved = None;
         self.clip = Some(Loaded {
             cropper: Cropper::new(clip.width, clip.height),
@@ -362,26 +297,15 @@ impl App {
             return;
         }
         self.dialog_open = true;
-        let container = job.settings.container;
-        let stem = job.clip.path.file_stem().unwrap_or_default().display();
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("Export")
-            .add_filter(container.label(), &[container.extension()])
-            .set_file_name(format!("{stem} crop.{}", container.extension()))
-            .set_parent(frame);
-        if let Some(folder) = job.clip.path.parent() {
-            dialog = dialog.set_directory(folder);
-        }
-        self.mailbox
-            .spawn(move || Message::Target(Box::new(job), dialog.save_file()));
+        files::choose_target(job, frame, &self.mailbox);
     }
 
     fn start_export(&mut self, job: Job, path: PathBuf) {
         if self.export.is_some() {
             return;
         }
-        let target = match with_extension(path, job.settings.container.extension()) {
-            Ok(target) => target,
+        let running = match files::start_export(job, path, &self.mailbox) {
+            Ok(running) => running,
             Err(error) => return self.show_error(error),
         };
         self.notice = None;
@@ -392,41 +316,18 @@ impl App {
             self.is_opening = false;
             self.show_error("The other video was not opened because an export started.");
         }
-        let context = self.mailbox.context.clone();
-        let control = Arc::new(export::Control::new(move || context.request_repaint()));
-        let worker = self.mailbox.spawn({
-            let control = control.clone();
-            move || Message::Exported(export::run(&job, &target, &control))
-        });
-        self.export = Some(Export { control, worker });
+        self.export = Some(running);
     }
 
     // Input
 
     fn shortcuts(&mut self, context: &egui::Context, frame: &eframe::Frame) {
-        let pressed = |shortcut: &KeyboardShortcut| {
-            context.input_mut(|input| input.consume_shortcut(shortcut))
-        };
-        if pressed(&OPEN) {
+        if context.input_mut(|input| input.consume_shortcut(&OPEN)) {
             self.show_open_dialog(frame);
         }
-        // Also copies selected text outside of text fields, such as an error.
-        if pressed(&COPY) {
-            context.send_viewport_cmd(ViewportCommand::RequestCopy);
-        }
+        files::clipboard_shortcuts(context, &self.mailbox);
         if context.text_edit_focused() {
-            for (shortcut, command) in [
-                (CUT, ViewportCommand::RequestCut),
-                (PASTE, ViewportCommand::RequestPaste),
-            ] {
-                if pressed(&shortcut) {
-                    context.send_viewport_cmd(command);
-                }
-            }
             return;
-        }
-        if pressed(&PASTE) {
-            self.paste_files();
         }
         let pressed = |key| context.input_mut(|input| input.consume_key(Modifiers::NONE, key));
         let Some(clip) = &mut self.clip else {
@@ -469,14 +370,6 @@ impl App {
         }
     }
 
-    fn dropped_files(&mut self, context: &egui::Context) {
-        let paths: Vec<PathBuf> = context.input(|input| {
-            let files = input.raw.dropped_files.iter();
-            files.map(|file| file.path().to_path_buf()).collect()
-        });
-        self.open(&paths);
-    }
-
     // Drawing
 
     fn toolbar(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
@@ -490,12 +383,14 @@ impl App {
                 {
                     self.show_open_dialog(frame);
                 }
+                // A browser shows files from the clipboard only when Ctrl+V is pressed.
+                #[cfg(not(target_arch = "wasm32"))]
                 if ui
                     .button("Paste")
                     .on_hover_text("Ctrl+V. Opens a file copied in Explorer")
                     .clicked()
                 {
-                    self.paste_files();
+                    files::paste(&self.mailbox);
                 }
             });
             if self.is_opening {
@@ -560,7 +455,7 @@ impl App {
         ui.add_space(10.0);
 
         if let Some(export) = &self.export {
-            let progress = export.control.progress();
+            let progress = export.progress();
             let bar = egui::ProgressBar::new(progress.fraction);
             ui.add(bar.show_percentage());
             ui.horizontal_wrapped(|ui| {
@@ -579,7 +474,7 @@ impl App {
             }
             ui.add_space(4.0);
             if ui.button("Cancel").clicked() {
-                export.control.cancel();
+                export.cancel();
             }
             return;
         }
@@ -600,26 +495,26 @@ impl App {
             ui.add_space(10.0);
             ui.label(format!("Saved {}", file_name(&saved.path)))
                 .on_hover_text(saved.path.display().to_string());
-            let megabytes = saved.bytes as f64 / 1e6;
-            ui.weak(format!("{megabytes:.2} MB, made on the {}", saved.route));
+            ui.weak(saved.summary());
             if let Some(warning) = &saved.warning {
                 ui.colored_label(ERROR, warning);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if ui.button("Show in folder").clicked()
-                && let Err(error) = show_in_folder(&saved.path)
+                && let Err(error) = files::show_in_folder(&saved.path)
             {
                 self.show_error(format!("Could not open the folder: {error}"));
             }
         }
     }
 
-    fn preview(&mut self, ui: &mut Ui) {
+    fn preview(&mut self, ui: &mut Ui, texture: egui::TextureId) {
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, Color32::from_gray(12));
         match &mut self.clip {
             Some(clip) => {
                 let is_locked = self.export.is_some();
-                clip.preview(ui, area, self.texture, self.views, is_locked);
+                clip.preview(ui, area, texture, self.views, is_locked);
             }
             None => {
                 ui.painter().text(
@@ -996,16 +891,14 @@ impl eframe::App for App {
         while let Ok(message) = self.messages.try_recv() {
             self.handle_message(message);
         }
-        self.dropped_files(context);
+        self.open(&files::dropped(context));
         if let Some(error) = self.player.controls.take_error() {
             self.show_error(error);
         }
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        if self.texture == egui::TextureId::default() {
-            self.texture = frame.register_native_glow_texture(self.player.texture());
-        }
+        let texture = self.player.texture_id(frame);
         let context = ui.ctx().clone();
         self.shortcuts(&context, frame);
         if let Err(error) = self.player.render() {
@@ -1030,7 +923,7 @@ impl eframe::App for App {
                     egui::ScrollArea::vertical().show(ui, |ui| self.export_panel(ui, frame))
                 });
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| self.preview(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.preview(ui, texture));
 
         if context.input(|input| !input.raw.hovered_files.is_empty()) {
             let painter = context.layer_painter(egui::LayerId::new(
@@ -1051,9 +944,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(export) = self.export.take() {
-            export.control.cancel();
-            // Wait until it has deleted the partial file.
-            let _ = export.worker.join();
+            export.finish();
         }
         self.player.shut_down();
     }
@@ -1075,16 +966,24 @@ fn export_settings(ui: &mut Ui, settings: &mut Settings, job: &Job) {
             let mut container = settings.container;
             choose(ui, "container", container.label().to_owned(), &mut |ui| {
                 for option in Container::ALL {
-                    ui.selectable_value(&mut container, option, option.label());
+                    if !export::offered(option).is_empty() {
+                        ui.selectable_value(&mut container, option, option.label());
+                    }
                 }
             });
             settings.set_container(container);
+            let codecs = export::offered(container);
+            if let Some(&first) = codecs.first()
+                && !codecs.contains(&settings.codec)
+            {
+                settings.set_codec(first);
+            }
             ui.end_row();
 
             ui.label("Codec");
             let mut codec = settings.codec;
             choose(ui, "codec", codec.label().to_owned(), &mut |ui| {
-                for &option in container.codecs() {
+                for &option in codecs {
                     ui.selectable_value(&mut codec, option, option.label());
                 }
             });
@@ -1152,53 +1051,6 @@ fn export_settings(ui: &mut Ui, settings: &mut Settings, job: &Job) {
     let (width, height) = job.output_size();
     ui.add_space(4.0);
     ui.weak(format!("{width}x{height}, {}", clock(job.end - job.start)));
-}
-
-/// Makes sure that a path ends in the extension of the container.
-fn with_extension(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
-    let is_right = path
-        .extension()
-        .is_some_and(|existing| existing.eq_ignore_ascii_case(extension));
-    if is_right {
-        return Ok(path);
-    }
-    let mut path = path.into_os_string();
-    path.push(".");
-    path.push(extension);
-    let path = PathBuf::from(path);
-    // The dialog asked about replacing the name without the extension.
-    if path.exists() {
-        return Err(format!(
-            "{} exists already. Export again and choose it, or another name.",
-            file_name(&path)
-        ));
-    }
-    Ok(path)
-}
-
-/// Opens the system's file manager at a file.
-fn show_in_folder(path: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    let mut command = {
-        use std::os::windows::process::CommandExt as _;
-        let mut command = std::process::Command::new("explorer.exe");
-        // Explorer has its own rules for quotes. A path cannot contain any.
-        let mut argument = std::ffi::OsString::from("/select,\"");
-        argument.push(path);
-        argument.push("\"");
-        command.raw_arg(argument);
-        command
-    };
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut command = std::process::Command::new("xdg-open");
-        command.arg(path.parent().unwrap_or(path));
-        command
-    };
-    let mut child = command.spawn()?;
-    // Explorer reports failure even when it works, so the result is ignored.
-    thread::spawn(move || child.wait());
-    Ok(())
 }
 
 fn file_name(path: &Path) -> String {
@@ -1324,25 +1176,5 @@ mod tests {
         assert_eq!(clock(62.0045), "1:02.005");
         assert_eq!(clock(59.9999), "1:00.000");
         assert_eq!(clock(3723.5), "1:02:03.500");
-    }
-
-    #[test]
-    fn exports_get_the_extension_of_their_container() {
-        let dir = testing::scratch_dir("extension");
-        let check = |name: &str, expected: &str| {
-            assert_eq!(
-                with_extension(dir.join(name), "mp4"),
-                Ok(dir.join(expected))
-            );
-        };
-        check("a.mp4", "a.mp4");
-        check("a.MP4", "a.MP4");
-        check("a", "a.mp4");
-        check("v1.2", "v1.2.mp4");
-        check("a.mkv", "a.mkv.mp4");
-        // Replacing a file that the user did not choose.
-        std::fs::write(dir.join("b.mp4"), "").unwrap();
-        check("b.mp4", "b.mp4");
-        assert!(with_extension(dir.join("b"), "mp4").is_err());
     }
 }

@@ -5,7 +5,18 @@ use std::{
     process::Command,
 };
 
-use super::probe::{ClipInfo, Colour, Seeking, tool_command, tool_path};
+use super::{
+    clip::{ClipInfo, Colour, Seeking},
+    crop::Crop,
+    probe::{tool_command, tool_path},
+    settings::{Job, Settings},
+};
+
+pub const FULL_HD: Crop = crop(0, 0, 1920, 1080);
+
+pub const fn crop(x: u32, y: u32, w: u32, h: u32) -> Crop {
+    Crop { x, y, w, h }
+}
 
 /// A plain clip of 10 s at 30 fps that does not exist.
 pub fn clip_info(width: u32, height: u32) -> ClipInfo {
@@ -39,6 +50,17 @@ pub fn clip_info(width: u32, height: u32) -> ClipInfo {
         seeking: Seeking::Exact,
         time_offset: 0.0,
         mpv_offset: 0.0,
+    }
+}
+
+/// A job for a 1080p clip of 10 s that does not exist.
+pub fn job(crop: Crop, settings: Settings) -> Job {
+    Job {
+        clip: clip_info(1920, 1080),
+        crop,
+        start: 2.0,
+        end: 5.0,
+        settings,
     }
 }
 

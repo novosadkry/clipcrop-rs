@@ -1,6 +1,6 @@
 # ClipCrop: instructions for agents
 
-ClipCrop is a Rust desktop app for cropping, zooming and trimming a video clip, with a libmpv preview and FFmpeg/NVENC export.
+ClipCrop is a Rust desktop app for cropping, zooming and trimming a video clip, with a libmpv preview and FFmpeg/NVENC export. A web version with the same interface is in work, see section 8 of the spec.
 
 Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture, exact FFmpeg commands and milestones. If code and spec disagree, ask or fix the spec in the same commit.
 
@@ -10,6 +10,8 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 - M2: done.
 - M3: implemented. The owner still has to run the GPU tests and check the export speed.
 - M4: implemented. The owner still has to try the zip on a PC without FFmpeg and mpv.
+- W0: skipped by the owner. The speed in browsers was never measured on a real PC.
+- W1: implemented. The owner still has to check playback and run the GPU tests on their PC. Neither was done before the split, so if one fails, compare with commit d06c9fd.
 
 Update this section when a milestone is done.
 
@@ -19,10 +21,11 @@ Update this section when a milestone is done.
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test                  # no GPU needed
+cargo clippy --target wasm32-unknown-unknown -- -D warnings
 cargo test -- --ignored     # NVIDIA tests, owner's PC only
 ```
 
-The first three must pass before every commit.
+The first four must pass before every commit. The fourth checks the web version and needs `rustup target add wasm32-unknown-unknown`.
 
 Linux needs libmpv headers, FFmpeg, Mesa software OpenGL and a virtual display. On Ubuntu, start with:
 
@@ -61,8 +64,9 @@ Cloud machines probably have no NVIDIA GPU and run Linux. You cannot confirm the
 - NVENC, NVDEC or `scale_cuda` output
 - Export speed
 - Playback, drag and drop, or Ctrl+V on Windows
+- The web version's speed, sound, hardware codecs or installation in a real browser
 
-Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1 and M3 are not done until the owner confirms them.
+Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1, M3 and W1 are not done until the owner confirms them.
 
 ## Rules
 
@@ -72,6 +76,7 @@ Never report these as working. In your summary, list what the owner must check o
 - Pass FFmpeg arguments as a list. Never build a shell command from a file path.
 - Never write to the source video. Export to a partial file, then rename.
 - Do not block the UI thread: probing and exporting run on their own threads.
+- `main.rs`, `crop.rs`, `selection.rs`, `settings.rs` and `clip.rs` also run in the browser. What differs goes into `files`, `player`, `probe` or `export`, which exist twice: in `src` and in `src/web`. Both have every function that `main.rs` calls without a `cfg`.
 - No `unwrap()` on anything that depends on a user's file, FFmpeg, mpv or the disk. Show the error in the UI.
 - `unsafe` only for OpenGL and mpv calls, each with a comment saying why it is sound.
 - Generate test clips with FFmpeg's `testsrc2`. Do not commit videos or binaries.
@@ -84,3 +89,5 @@ Never report these as working. In your summary, list what the owner must check o
 - Crop coordinates are display pixels, not stored pixels, and must be even.
 - eframe must use the `glow` renderer. libmpv's render API cannot draw into wgpu.
 - mpv's update callback may only request a repaint.
+- In the browser never call `showSaveFilePicker`: it empties the file that the user picks, which can be the source.
+- `std::thread::spawn` and `Instant::now` compile for the browser and panic there.

@@ -11,9 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::glow::{self, HasContext as _};
+use eframe::{
+    egui::ViewportCommand,
+    glow::{self, HasContext as _},
+};
 
 use super::{
+    files::native_options,
     testing::{Clip, scratch_dir},
     *,
 };
@@ -650,8 +654,8 @@ pub fn run() {
                 stage.app.open(std::slice::from_ref(&other));
                 assert!(stage.app.is_opening);
                 let mut job = job(stage);
-                job.settings.set_container(export::Container::Mkv);
-                job.settings.set_codec(export::Codec::Vp9);
+                job.settings.set_container(settings::Container::Mkv);
+                job.settings.set_codec(settings::Codec::Vp9);
                 job.settings.resolution = Resolution::Height(2160);
                 stage.app.start_export(job, path.clone());
                 assert!(!stage.app.is_opening);

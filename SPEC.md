@@ -1,6 +1,6 @@
 # ClipCrop specification
 
-ClipCrop is a Windows desktop app for cropping, zooming and trimming one video clip, with a live preview and fast NVIDIA export.
+ClipCrop is a Windows desktop app for cropping, zooming and trimming one video clip, with a live preview and fast NVIDIA export. A smaller web version for everyday clips is in work, see section 8. Everything before that section is about the desktop app.
 
 Facts marked **measured** were run on 2026-12-22 on an RTX 5070 Ti (driver 621.40) with FFmpeg n9.1-55. Facts marked **unverified** need checking by whoever implements them.
 
@@ -17,6 +17,8 @@ In v1:
 Not in v1: timeline, batch queue, animated zoom, audio track picker, volume, lossless trim, rotate/flip, copying the result to the clipboard, a Linux release. Do not add these or build hooks for them.
 
 Linux must compile and pass tests, because cloud agents run there. It is not shipped.
+
+The web version is a companion. The desktop app stays the full version.
 
 ## 2. Behaviour
 
@@ -79,17 +81,29 @@ While exporting, show progress, speed, whether the GPU or CPU path is in use, an
 
 ## 3. Architecture
 
-One binary crate.
+One binary crate for both the desktop and the browser.
 
 | File | Job |
 |---|---|
-| `main.rs` | eframe app, UI, input |
-| `crop.rs` | Crop rectangle maths. Pure, no UI types |
+| `main.rs` | eframe app, UI, input. Shared |
+| `crop.rs` | Crop rectangle maths. Pure, no UI types. Shared |
+| `selection.rs` | The selected part of the clip. Pure, shared |
+| `settings.rs` | Export settings, sizes and bitrates. Pure, shared |
+| `clip.rs` | `ClipInfo`. Shared |
 | `player.rs` | libmpv handle, rendering, seek, loop |
 | `probe.rs` | `ffprobe` JSON into a `ClipInfo` |
 | `export.rs` | Builds FFmpeg arguments (pure) and runs the process |
+| `files.rs` | Window, dialogs, clipboard, threads |
 
-Dependencies, with versions current on 2026-12-22: `eframe` 0.38.1 (feature `glow`, without `wgpu`, and `system_fonts`, so that file names in other scripts such as Chinese, Japanese and Arabic are readable in messages), `libmpv2` 7.0.1, `rfd` 0.18.0, `arboard` 3.7.0 (clipboard file list), `serde`, `serde_json`. Use `eframe::glow` for OpenGL calls. Ask before adding others.
+The last four are for the desktop. The browser has its own in `src/web`, with the same names and with every function that `main.rs` calls in both. `main.rs` picks one set by the target. Shared code never waits: `files` starts a probe or an export, and a `Message` brings the result.
+
+Dependencies, with versions current on 2026-12-22:
+
+- Shared: `eframe` 0.38.1 (feature `glow`, without `wgpu`), `serde`, `serde_json`. Use `eframe::glow` for OpenGL calls.
+- Desktop only: `libmpv2` 7.0.1, `rfd` 0.18.0, `arboard` 3.7.0 (clipboard file list), and eframe's `system_fonts`, so that file names in other scripts such as Chinese, Japanese and Arabic are readable in messages.
+- Browser only: see section 8.
+
+Ask before adding others.
 
 ### Preview
 
@@ -318,3 +332,68 @@ Marked `#[ignore]` and run on the owner's PC with `cargo test -- --ignored`. The
 - Output below the NVENC minimum falls back to the CPU
 - Target size is not exceeded
 - Trims and frame rates, in an MP4 and in a transport stream (trap 3)
+
+## 8. Web version
+
+The same interface, compiled to WebAssembly, for clips that do not need the desktop app. No install and no upload: a video never leaves the PC. GitHub Pages hosts it.
+
+### What it does
+
+Same layout, shortcuts, crop box, both views, trim and loop as on the desktop.
+
+| | Chrome, Edge | Firefox 164+ | Safari (untested) |
+|---|---|---|---|
+| Open by dialog, drop, Ctrl+V | yes | yes | expected |
+| Edit, play, export | yes | yes, slower | expected |
+| HEVC clips | with a suitable GPU | not on Windows | expected |
+| Quality slider | constant quality | mapped to a bitrate | mapped to a bitrate |
+| Install as an app, "Open with" in Explorer | yes | no | no |
+
+Exports: MP4, WebM, MKV and GIF. A codec is offered only after a real test encode.
+
+Left to the desktop app, and the web app says so:
+
+- Input: AVI, FLV, MPG, WMV, GIF and OGV files; MPEG-2 and ProRes video. With AC-3 or DTS sound the clip opens, but a notice says that preview and export are silent.
+- Output: MOV and ProRes, HDR and 10-bit. It is always 8-bit SDR.
+- "Show in folder", the names of decoder and GPU or CPU path, and the Paste button. Ctrl+V works.
+
+### Saving
+
+An export goes to the browser's private storage and then arrives as a normal download. The stored copy is deleted when the next export starts or the app starts again. A Web Lock per file keeps a second tab from deleting a running export.
+
+- All Pages sites of one owner share private storage, caches and locks. So every name starts with ClipCrop's own prefix, and the app deletes nothing without it.
+- A large export needs its space twice, once in the private storage and once as the download. Firefox limits that storage to about 10 GB, and a private window may have none. The app says so before an export that will not fit.
+- The browser asks before it closes the page during an export.
+
+Never use `showSaveFilePicker`, the browser's "Save as". It empties an existing file the moment it is picked, so choosing the source clip by mistake would destroy it.
+
+### Architecture
+
+- `src/web/*.rs` are thin calls into TypeScript in `web/src`, which uses Mediabunny and WebCodecs. `src/web/bridge.rs` has the only `wasm-bindgen` imports. A `File` stays in JavaScript behind a virtual path. Dropped ones come from egui (`DroppedFile::web_file`), so JavaScript has no drop listener.
+- The video is an egui texture with mipmaps. A paint callback before the picture binds it, and JavaScript uploads the `VideoFrame` on the same WebGL context, rebuilds the mipmaps and resets every `pixelStorei` setting. So the crop box cannot drift from the picture.
+- If that drops frames: a worker draws on a plain canvas under egui's canvas, and egui clears a hole with `Shape::Clear`. Not `egui::EmbeddedView`, which would take the crop drags and the wheel away from egui.
+- One frame rule for preview and export, as in `cut()` in `export.rs`: from in - t up to before out - t, where t is 5 ms, or 0.4 frames if that is less. Mediabunny's `getSample` rounds the other way.
+- The first video track that is not cover art, and the first audio track in the order of the file. Mediabunny's `getPrimary...` calls choose differently.
+- A worker exports: decode, crop and scale in a WebGL2 shader, encode, mux. Not Mediabunny's `Conversion`, which scales on a 2D canvas. Nothing there depends on `requestAnimationFrame`, so a covered window cannot stall it.
+- No threads in WebAssembly, because GitHub Pages cannot send the headers they need.
+- Repaint only while something moves. **Measured** in the cloud's Chromium, without a graphics card: repainting all the time slowed an export from 1.66x to 0.36x real time.
+- Mediabunny picks H.264 level 4.0 for 1080p at any frame rate, so name the full codec string. Its `quality` option, and `quantizer` next to `bitrate`, fall back to a bitrate without saying so. `quantizer` alone fails instead. Firefox accepts a constant quality but ignores it.
+- MKV rounds times to 1 ms, so take the frame rate from the average distance of frames.
+
+Dependencies:
+
+- npm, exact versions: `mediabunny` 1.66.8 and `@mediabunny/aac-encoder` 1.66.8 (MPL-2.0; the second contains LGPL code from FFmpeg, for browsers without an AAC encoder), `gifenc` 1.0.3 (MIT).
+- npm, development only: `vite`, `typescript`, `@playwright/test`.
+- Rust: `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys`, `web-sys`. The tool `wasm-bindgen-cli` must have the version of `wasm-bindgen` in `Cargo.lock`, 0.2.130.
+
+### Milestones
+
+Finish and commit each before starting the next.
+
+- **W0, speed test.** `web/spike` was built to measure 4K60 playback and export on the owner's PC. The owner skipped the measurement on 2026-12-23, and work goes on with the egui texture. So the real speed in browsers is **unverified**. `web/spike` stays until W2 puts the app on the public page in its place, and is deleted then.
+- **W1, split the desktop code.** Shared code runs in both, and the browser's modules return errors. *Done when* every test still has its name and assertions and passes, clippy passes for `wasm32-unknown-unknown`, and the owner has run the GPU tests and checked playback.
+- **W2, playback and editing** in Chrome and Edge. *Done when* browser tests hit the exact numbered frame after seeks, steps and loops, for B-frames, variable frame rate, MKV and TS; rotated, mirrored, oblong-pixel, container-cropped and transparent clips, and clips with two sound tracks, show the right picture and track or are refused with a message; shortcuts work before the first click; and the owner confirms smooth playback with sound, and opening by dialog, drop and Ctrl+V.
+- **W3, MP4 export** in Chrome and Edge. *Done when* exports have exactly the selected frames, match an FFmpeg reference crop at SSIM 0.95, keep the colours of untagged and HDR clips close to section 4, and leave the source's checksum unchanged and nothing behind after a cancel or a closed tab; too little storage and closing the page are met with a warning; and the owner has run the export tests in installed Chrome and Edge, including HEVC and a file above 4 GB.
+- **W4, WebM, MKV, GIF and target size.** *Done when* every offered pair is checked with ffprobe, GIFs pass the desktop's tests for similarity and frame times, a target size is met or the user is told, and the owner has repeated the export tests.
+- **W5, Firefox, and Safari as far as possible.** Firefox mislabels RGB input, so it needs its own colour conversion. MP4 export needs Firefox 164, which fixes two H.264 bugs, and older versions are asked to update. *Done when* the tests of W2 to W4 pass in Firefox, on the owner's PC where the cloud's Firefox lacks codecs. Safari is labelled untested.
+- **W6, install and publish.** Also a page with the licences and links to the sources of everything the site serves, and a part about the web version in the README. *Done when* both exist, the app starts and exports offline from a subfolder, a new version replaces the old one after one restart and never during an export, no request leaves the site, and the owner has opened a clip from Explorer.
