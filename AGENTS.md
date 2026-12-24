@@ -17,6 +17,7 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 - W4: implemented. The owner still has to run `npm run test:owner` again, and look at a GIF of a real clip in a browser, a chat program and the Windows photo app.
 - W5: implemented. The tests pass in the nightly build of Firefox 164 in the cloud. The owner still has to check playback with sound, pasting a file and an export in Firefox on their PC. Safari is untested.
 - W6: implemented. The owner still has to install the app from Chrome or Edge, open a clip from Explorer with it, and start it without a network.
+- W7: implemented. The touch tests pass in Chromium's emulation. The owner still has to try it on an Android phone and an iPhone: open a clip, sound after the first tap (on the iPhone also with the ringer switched off), drag the handles, zoom with two fingers, and export a clip for longer than the screen stays on.
 
 Update this section when a milestone is done.
 
@@ -90,8 +91,9 @@ Cloud machines probably have no NVIDIA GPU and run Linux. You cannot confirm the
 - Export speed
 - Playback, drag and drop, or Ctrl+V on Windows
 - The web version's speed, sound, hardware codecs or installation in a real browser
+- Anything on a real phone or tablet, or in Safari
 
-Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1, M3 and W1 to W6 are not done until the owner confirms them.
+Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1, M3 and W1 to W7 are not done until the owner confirms them.
 
 ## Rules
 
@@ -115,6 +117,7 @@ Never report these as working. In your summary, list what the owner must check o
 - Crop coordinates are display pixels, not stored pixels, and must be even.
 - eframe must use the `glow` renderer. libmpv's render API cannot draw into wgpu.
 - mpv's update callback may only request a repaint.
+- A finger reaches egui twice, as a pointer and as a touch, and `pointerup` comes before `touchend`. Run `touch.spec.ts` after every change to `engine.ts`, the seek bar or the crop box.
 - In the browser never call `showSaveFilePicker`: it empties the file that the user picks, which can be the source.
 - In the browser never give a canvas to `VideoEncoder`. Its colours, and with some widths its size, depend on the PC. `render.ts` makes I420.
 - `std::thread::spawn` and `Instant::now` compile for the browser and panic there.

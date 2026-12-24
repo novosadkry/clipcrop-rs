@@ -87,7 +87,10 @@ export class Player {
         this.#wake();
       }
     });
-    for (const type of ['pointerdown', 'keydown']) {
+    // Otherwise the switch for the ringtone turns off the sound of an iPhone.
+    if (navigator.audioSession) navigator.audioSession.type = 'playback';
+    // A finger counts only when it is lifted, and Safari may wait for the last of its events.
+    for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) {
       addEventListener(type, () => this.#speaker?.allow(), { capture: true });
     }
   }
@@ -166,7 +169,9 @@ export class Player {
         notices.push('This browser cannot play the sound of this video.');
       }
     }
-    if (info.silent) {
+    if (info.silent && !('AudioDecoder' in globalThis)) {
+      notices.push('This browser cannot play the sound of this video, so it is silent here. On an iPhone or iPad, update the system.');
+    } else if (info.silent) {
       notices.push(`ClipCrop cannot play the ${info.silent} sound of this video in a browser, so it is silent here. The ClipCrop app for Windows can.`);
     }
     if (info.hdr && navigator.userAgent.includes('Firefox')) {

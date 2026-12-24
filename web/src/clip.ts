@@ -208,8 +208,8 @@ async function chooseVideo(input: Input): Promise<InputVideoTrack> {
     const name = await nameCodec(track);
     throw new Refusal(
       codec === 'hevc'
-        ? 'this browser cannot play HEVC video on this PC. Chrome and Edge need a graphics card that decodes it.'
-        : `browsers cannot play its ${name} video. ${DESKTOP}`,
+        ? 'this browser cannot play HEVC video on this device. Chrome and Edge need a graphics card that decodes it.'
+        : `this browser cannot play ${name} video on this device. ${DESKTOP}`,
     );
   }
   throw new Refusal('it has no video that a browser can play.');

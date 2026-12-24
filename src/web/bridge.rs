@@ -17,6 +17,10 @@ extern "C" {
     #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine)]
     pub fn stop(text: &str);
 
+    /// Whether the user points with a finger.
+    #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, js_name = isTouch)]
+    pub fn is_touch() -> bool;
+
     /// Returns the path under which the file is known from now on.
     #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, js_name = addFile)]
     pub fn add_file(file: &web_sys::File) -> String;

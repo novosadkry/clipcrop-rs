@@ -149,7 +149,7 @@ test('says so when the graphics card cannot decode a clip', async ({ page }) => 
     await route.fulfill({ response, body: broken + (await response.text()) });
   });
   const { refused } = await decode(page, clip('plain.mp4'), {});
-  expect(refused).toMatch(/cannot play this video on this PC/);
+  expect(refused).toMatch(/cannot play this video on this device/);
 });
 
 test('goes on after damage, and steps back over it', async ({ page }) => {

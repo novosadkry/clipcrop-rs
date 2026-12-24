@@ -25,6 +25,24 @@ export interface Made {
   warning: string | null;
 }
 
+/**
+ * Keeps the screen on, if the browser can, until the function that it returns is called. A
+ * phone turns its screen off after half a minute, and then the browser stops the page.
+ */
+function stayAwake(): () => void {
+  let lock: Promise<WakeLockSentinel | null> | undefined;
+  // The browser takes it back when the page is hidden.
+  const ask = () => {
+    if (!document.hidden) lock = navigator.wakeLock?.request('screen').catch(() => null);
+  };
+  ask();
+  document.addEventListener('visibilitychange', ask);
+  return () => {
+    document.removeEventListener('visibilitychange', ask);
+    void lock?.then((lock) => lock?.release());
+  };
+}
+
 /** An export that is complete. */
 interface Result {
   claim: Claim;
@@ -74,6 +92,7 @@ export class Exporter {
     this.#running = new AbortController();
     const { signal } = this.#running;
     const { title } = document;
+    const rest = stayAwake();
     let target: Claim | null = null;
     try {
       this.#forget();
@@ -91,6 +110,7 @@ export class Exporter {
       return { bytes: blob.size, bitrate, power, warning };
     } finally {
       this.#running = null;
+      rest();
       document.title = title;
       if (target) await discard(target);
     }

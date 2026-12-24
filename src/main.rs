@@ -34,7 +34,7 @@ use std::{
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Ui,
-    pos2, vec2,
+    Vec2, pos2, vec2,
 };
 
 use self::{
@@ -52,6 +52,11 @@ const ERROR: Color32 = Color32::from_rgb(255, 120, 110);
 const ACCENT: Color32 = Color32::from_rgb(90, 170, 255);
 /// How close the pointer must be to grab a handle, in points.
 const GRAB_DISTANCE: f32 = 10.0;
+/// The same for a finger, which covers what it points at.
+const TOUCH_GRAB_DISTANCE: f32 = 22.0;
+/// Phones go back to the last page if a finger moves in from the edge of the screen. So
+/// nothing that is dragged may be closer to it, in points.
+const TOUCH_MARGIN: f32 = 28.0;
 
 fn main() -> eframe::Result {
     files::run()
@@ -110,6 +115,87 @@ struct App {
     export: Option<files::Running>,
     /// The last export since the clip was opened.
     saved: Option<Saved>,
+    /// Whether egui's style is the one for fingers.
+    is_touch: bool,
+    fingers: files::Fingers,
+    /// Whether the user opened the export panel. Only counts where it does not fit
+    /// beside everything else.
+    wants_export: bool,
+}
+
+/// How the interface is arranged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shape {
+    /// Everything at once, with the export panel on the right.
+    Wide,
+    /// For a phone on its side. The controls share one row, and the export panel only
+    /// opens on demand.
+    Low,
+    /// For a phone that is held upright. The export panel takes the place of the controls
+    /// at the bottom.
+    Narrow,
+}
+
+/// How the interface fits the window and what the user points with.
+#[derive(Debug, Clone, Copy)]
+struct Layout {
+    shape: Shape,
+    /// The user points with a finger, which needs larger controls.
+    is_touch: bool,
+}
+
+impl Layout {
+    fn new(window: Vec2, is_touch: bool) -> Self {
+        // The room that the toolbar and the panels of the wide layout need.
+        let least = if is_touch {
+            vec2(1000.0, 500.0)
+        } else {
+            vec2(740.0, 450.0)
+        };
+        let shape = if window.x >= least.x && window.y >= least.y {
+            Shape::Wide
+        } else if window.x < 640.0 && window.y >= window.x.min(450.0) {
+            Shape::Narrow
+        } else {
+            Shape::Low
+        };
+        Self { shape, is_touch }
+    }
+
+    fn is_wide(self) -> bool {
+        self.shape == Shape::Wide
+    }
+
+    /// Moves the buttons of a row closer together where a phone would have no room.
+    fn tighten(self, ui: &mut Ui) {
+        if !self.is_wide() {
+            let spacing = ui.spacing_mut();
+            spacing.item_spacing.x = 4.0;
+            spacing.button_padding.x = spacing.button_padding.x.min(8.0);
+        }
+    }
+
+    /// How much larger than for a mouse everything is that ClipCrop draws itself.
+    fn scale(self) -> f32 {
+        if self.is_touch { 1.5 } else { 1.0 }
+    }
+
+    fn grab_distance(self) -> f32 {
+        if self.is_touch {
+            TOUCH_GRAB_DISTANCE
+        } else {
+            GRAB_DISTANCE
+        }
+    }
+
+    /// The room between the edge of the window and handles there.
+    fn margin(self, for_mouse: f32) -> f32 {
+        if self.is_touch {
+            TOUCH_MARGIN
+        } else {
+            for_mouse
+        }
+    }
 }
 
 /// The open clip and its edits.
@@ -119,6 +205,8 @@ struct Loaded {
     selection: Selection,
     crop_drag: Option<CropDrag>,
     time_drag: Option<TimeDrag>,
+    /// When two fingers went down, and whether both did so on the preview.
+    pinch: Option<(f64, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -187,6 +275,9 @@ impl App {
             settings: Settings::default(),
             export: None,
             saved: None,
+            is_touch: false,
+            wants_export: false,
+            fingers: Default::default(),
         })
     }
 
@@ -281,11 +372,13 @@ impl App {
             format!("{} - ClipCrop", file_name(&clip.path)),
         );
         self.saved = None;
+        self.wants_export = false;
         self.clip = Some(Loaded {
             cropper: Cropper::new(clip.width, clip.height),
             selection,
             crop_drag: None,
             time_drag: None,
+            pinch: None,
             info: clip,
         });
         Ok(())
@@ -318,6 +411,8 @@ impl App {
             self.show_error("The other video was not opened because an export started.");
         }
         self.export = Some(running);
+        // The result shows there, also if the window gets another layout in the meantime.
+        self.wants_export = true;
     }
 
     // Input
@@ -373,15 +468,17 @@ impl App {
 
     // Drawing
 
-    fn toolbar(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+    fn toolbar(&mut self, ui: &mut Ui, frame: &eframe::Frame, layout: Layout) {
         let is_exporting = self.export.is_some();
+        let is_wide = layout.is_wide();
         ui.horizontal(|ui| {
+            layout.tighten(ui);
             ui.add_enabled_ui(!is_exporting, |ui| {
-                if ui
-                    .button("Open…")
-                    .on_hover_text("Ctrl+O, or drop a file on the window")
-                    .clicked()
-                {
+                let mut open = ui.button("Open…");
+                if !layout.is_touch {
+                    open = open.on_hover_text("Ctrl+O, or drop a file on the window");
+                }
+                if open.clicked() {
                     self.show_open_dialog(frame);
                 }
                 // A browser shows files from the clipboard only when Ctrl+V is pressed.
@@ -394,25 +491,45 @@ impl App {
                     files::paste(&self.mailbox);
                 }
             });
-            if self.is_opening {
+            // Elsewhere it is in the preview, because here is no room.
+            if self.is_opening && is_wide {
                 ui.spinner();
             }
-            if let Some(clip) = &mut self.clip {
+            let Some(clip) = &mut self.clip else {
+                return;
+            };
+            if is_wide {
                 ui.separator();
-                let both: &[_] = &[ViewMode::Edit, ViewMode::Result];
-                for (views, label) in [
-                    (&both[..1], "Edit"),
-                    (&both[1..], "Result"),
-                    (both, "Side by side"),
-                ] {
-                    ui.selectable_value(&mut self.views, views, label);
+            }
+            let both: &[_] = &[ViewMode::Edit, ViewMode::Result];
+            for (views, label) in [
+                (&both[..1], "Edit"),
+                (&both[1..], "Result"),
+                (both, if is_wide { "Side by side" } else { "Both" }),
+            ] {
+                ui.selectable_value(&mut self.views, views, label);
+            }
+            if !is_wide {
+                let button = egui::Button::selectable(self.wants_export || is_exporting, "Export");
+                if ui.add_enabled(!is_exporting, button).clicked() {
+                    self.wants_export = !self.wants_export;
                 }
-                ui.separator();
-                ui.add_enabled_ui(!is_exporting, |ui| clip.crop_controls(ui));
-                let hwdec = self.player.controls.playback().hwdec;
-                if !hwdec.is_empty() {
-                    decoder_label(ui, &hwdec);
+            }
+            match layout.shape {
+                Shape::Wide => {
+                    ui.separator();
+                    clip.crop_controls(ui, is_exporting);
                 }
+                Shape::Low => {
+                    ui.add(egui::Separator::default().spacing(8.0));
+                    clip.crop_row(ui, is_exporting);
+                }
+                // They are at the bottom.
+                Shape::Narrow => {}
+            }
+            let hwdec = self.player.controls.playback().hwdec;
+            if is_wide && !hwdec.is_empty() {
+                decoder_label(ui, &hwdec);
             }
         });
         if let Some(notice) = &self.notice {
@@ -422,9 +539,13 @@ impl App {
             }
             let dismissed = ui
                 .horizontal_wrapped(|ui| {
-                    let clicked = ui.small_button("×").on_hover_text("Dismiss").clicked();
+                    let close = if layout.is_touch {
+                        ui.button("×")
+                    } else {
+                        ui.small_button("×")
+                    };
                     ui.label(text);
-                    clicked
+                    close.on_hover_text("Dismiss").clicked()
                 })
                 .inner;
             if dismissed {
@@ -433,59 +554,149 @@ impl App {
         }
     }
 
-    fn export_panel(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        let Some(clip) = &self.clip else {
-            return;
-        };
+    fn export_panel(&mut self, ui: &mut Ui, frame: &eframe::Frame, layout: Layout) {
         ui.add_space(8.0);
         ui.heading("Export");
         ui.add_space(6.0);
-        let job = Job {
+        self.export_settings(ui, layout);
+        ui.add_space(10.0);
+        if self.export.is_some() {
+            self.export_progress(ui, layout);
+            ui.add_space(4.0);
+            self.cancel_button(ui);
+        } else {
+            let problem = self.job().and_then(|job| job.problem());
+            self.export_button(ui, frame, problem);
+            self.saved_export(ui);
+        }
+    }
+
+    /// The export panel where not all of it fits. The button to export or to cancel is
+    /// always in sight, and what matters most comes first in the part that can be scrolled.
+    fn short_export_panel(&mut self, ui: &mut Ui, frame: &eframe::Frame, layout: Layout) {
+        let is_exporting = self.export.is_some();
+        let is_sheet = layout.shape == Shape::Narrow;
+        // The rest is for the preview, which keeps some room below a long message.
+        let most = (ui.ctx().content_rect().height() * 0.7).min(ui.available_height() - 100.0);
+        let mut panel = egui::Panel::bottom("export button").show_separator_line(false);
+        if !is_sheet {
+            // It is inside of another panel, which has the margins.
+            panel = panel.frame(egui::Frame::NONE);
+        }
+        let button = panel.show(ui, |ui| {
+            ui.add_space(4.0);
+            if is_exporting {
+                self.cancel_button(ui);
+            } else {
+                // The advice after the first sentence would take the room of the settings.
+                let problem = self.job().and_then(|job| job.problem());
+                let problem = problem.and_then(|problem| problem.split_inclusive(". ").next());
+                self.export_button(ui, frame, problem);
+            }
+            ui.add_space(6.0);
+        });
+        let mut content = |ui: &mut Ui| {
+            ui.add_space(6.0);
+            if is_exporting {
+                self.export_progress(ui, layout);
+            } else {
+                self.saved_export(ui);
+                self.export_settings(ui, layout);
+            }
+            ui.add_space(6.0);
+        };
+        if is_sheet {
+            let most = (most - button.response.rect.height()).max(64.0);
+            egui::Panel::bottom("export sheet").show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(most)
+                    .min_scrolled_height(most)
+                    .show(ui, content)
+            });
+        } else {
+            // egui would take at least 64 points, and cover the button.
+            egui::ScrollArea::vertical()
+                .min_scrolled_height(0.0)
+                .show(ui, &mut content);
+        }
+    }
+
+    /// What an export would do now.
+    fn job(&self) -> Option<Job> {
+        self.clip.as_ref().map(|clip| Job {
             clip: clip.info.clone(),
             crop: clip.cropper.crop(),
             start: clip.selection.start,
             end: clip.selection.end,
             settings: self.settings.clone(),
-        };
-        ui.add_enabled_ui(self.export.is_none(), |ui| {
-            export_settings(ui, &mut self.settings, &job);
-        });
-        ui.add_space(10.0);
+        })
+    }
 
-        if let Some(export) = &self.export {
-            let progress = export.progress();
-            let bar = egui::ProgressBar::new(progress.fraction);
-            ui.add(bar.show_percentage());
-            ui.horizontal_wrapped(|ui| {
-                if let Some(route) = progress.route {
-                    ui.label(route.to_string());
-                }
-                if let Some(speed) = progress.speed {
-                    ui.weak(format!("{speed:.1}x real time"));
-                }
+    fn export_settings(&mut self, ui: &mut Ui, layout: Layout) {
+        if let Some(job) = self.job() {
+            ui.add_enabled_ui(self.export.is_none(), |ui| {
+                export_settings(ui, &mut self.settings, &job, layout.is_touch);
             });
-            if progress.frames == 0 {
-                ui.weak("Starting. This can take a while.");
-            }
-            if progress.second_try {
-                ui.weak("The file was too big. Trying again with a lower bitrate.");
-            }
-            #[cfg(target_arch = "wasm32")]
-            if let Some(warning) = progress.warning {
+        }
+    }
+
+    fn export_progress(&mut self, ui: &mut Ui, layout: Layout) {
+        let Some(export) = &self.export else {
+            return;
+        };
+        let progress = export.progress();
+        let bar = egui::ProgressBar::new(progress.fraction);
+        ui.add(bar.show_percentage());
+        #[cfg(target_arch = "wasm32")]
+        let warning = progress.warning.as_deref();
+        #[cfg(not(target_arch = "wasm32"))]
+        let warning: Option<&str> = None;
+        if layout.is_touch {
+            // On a phone on its side hardly more than this can be seen without scrolling.
+            if let Some(warning) = warning {
                 ui.colored_label(ERROR, warning);
             }
-            ui.add_space(4.0);
-            if ui.button("Cancel").clicked() {
-                export.cancel();
-            }
-            return;
+            // Phones stop a page that is hidden.
+            ui.weak("Keep this page open until the export is finished.");
         }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(route) = progress.route {
+                ui.label(route.to_string());
+            }
+            if let Some(speed) = progress.speed {
+                ui.weak(format!("{speed:.1}x real time"));
+            }
+        });
+        if progress.frames == 0 {
+            ui.weak("Starting. This can take a while.");
+        }
+        if progress.second_try {
+            ui.weak("The file was too big. Trying again with a lower bitrate.");
+        }
+        if let Some(warning) = warning
+            && !layout.is_touch
+        {
+            ui.colored_label(ERROR, warning);
+        }
+    }
 
-        let problem = job.problem();
+    fn cancel_button(&self, ui: &mut Ui) {
+        if ui.button("Cancel").clicked()
+            && let Some(export) = &self.export
+        {
+            export.cancel();
+        }
+    }
+
+    fn export_button(&mut self, ui: &mut Ui, frame: &eframe::Frame, problem: Option<&str>) {
+        let Some(job) = self.job() else {
+            return;
+        };
         #[cfg(target_arch = "wasm32")]
         let problem = export::unavailable().or(problem);
         let enabled = problem.is_none() && !self.dialog_open && !self.is_opening;
-        let size = vec2(ui.available_width(), 30.0);
+        let height = ui.spacing().interact_size.y.max(30.0);
+        let size = vec2(ui.available_width(), height);
         let button = ui.add_enabled_ui(enabled, |ui| {
             ui.add_sized(size, egui::Button::new("Export…"))
         });
@@ -495,69 +706,96 @@ impl App {
         if let Some(problem) = problem {
             ui.colored_label(ERROR, problem);
         }
-        if let Some(saved) = &self.saved {
-            ui.add_space(10.0);
-            // A page does not learn whether the browser kept the download.
-            let done = if cfg!(target_arch = "wasm32") {
-                "Finished"
-            } else {
-                "Saved"
-            };
-            ui.label(format!("{done} {}", file_name(&saved.path)))
-                .on_hover_text(saved.path.display().to_string());
-            ui.weak(saved.summary());
-            if let Some(warning) = &saved.warning {
-                ui.colored_label(ERROR, warning);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if ui.button("Show in folder").clicked()
-                && let Err(error) = files::show_in_folder(&saved.path)
-            {
-                self.show_error(format!("Could not open the folder: {error}"));
-            }
-            #[cfg(target_arch = "wasm32")]
-            if ui
-                .button("Download again")
-                .on_hover_text(
-                    "Nothing in your downloads? Allow this site to download files. \
-                     The button for it is next to the address.",
-                )
-                .clicked()
-                && let Err(error) = files::download(&saved.path)
-            {
-                self.show_error(error);
-            }
+    }
+
+    /// Says what became of the last export.
+    fn saved_export(&mut self, ui: &mut Ui) {
+        let Some(saved) = &self.saved else {
+            return;
+        };
+        ui.add_space(10.0);
+        // A page does not learn whether the browser kept the download.
+        let done = if cfg!(target_arch = "wasm32") {
+            "Finished"
+        } else {
+            "Saved"
+        };
+        ui.label(format!("{done} {}", file_name(&saved.path)))
+            .on_hover_text(saved.path.display().to_string());
+        ui.weak(saved.summary());
+        if let Some(warning) = &saved.warning {
+            ui.colored_label(ERROR, warning);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui.button("Show in folder").clicked()
+            && let Err(error) = files::show_in_folder(&saved.path)
+        {
+            self.show_error(format!("Could not open the folder: {error}"));
+        }
+        #[cfg(target_arch = "wasm32")]
+        if ui
+            .button("Download again")
+            .on_hover_text(
+                "Nothing in your downloads? Allow this site to download files. \
+                 The button for it is next to the address.",
+            )
+            .clicked()
+            && let Err(error) = files::download(&saved.path)
+        {
+            self.show_error(error);
         }
     }
 
-    fn preview(&mut self, ui: &mut Ui, texture: egui::TextureId) {
+    fn preview(
+        &mut self,
+        ui: &mut Ui,
+        frame: &eframe::Frame,
+        texture: egui::TextureId,
+        layout: Layout,
+    ) {
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, Color32::from_gray(12));
         match &mut self.clip {
             Some(clip) => {
                 let is_locked = self.export.is_some();
-                clip.preview(ui, area, texture, self.views, is_locked);
+                clip.preview(ui, area, texture, self.views, is_locked, layout);
             }
             None => {
-                ui.painter().text(
-                    area.center(),
-                    Align2::CENTER_CENTER,
-                    "Drop a video here, press Ctrl+O to choose one,\n\
-                     or copy a file and press Ctrl+V",
-                    FontId::proportional(18.0),
-                    Color32::GRAY,
-                );
+                if layout.is_touch {
+                    // There is nothing to drop and no Ctrl key.
+                    let button = egui::Button::new(RichText::new("Open a video…").size(20.0));
+                    let place = Rect::from_center_size(area.center(), vec2(220.0, 60.0));
+                    if !self.is_opening && ui.put(place, button).clicked() {
+                        self.show_open_dialog(frame);
+                    }
+                } else {
+                    ui.painter().text(
+                        area.center(),
+                        Align2::CENTER_CENTER,
+                        "Drop a video here, press Ctrl+O to choose one,\n\
+                         or copy a file and press Ctrl+V",
+                        FontId::proportional(18.0),
+                        Color32::GRAY,
+                    );
+                }
                 // The zip of the desktop app has them in a folder.
                 #[cfg(target_arch = "wasm32")]
-                ui.put(
-                    egui::Rect::from_center_size(
-                        area.center_bottom() - vec2(0.0, 20.0),
-                        vec2(area.width(), 20.0),
-                    ),
-                    egui::Hyperlink::from_label_and_url("Licenses and source", "licenses.html")
-                        .open_in_new_tab(true),
-                );
+                {
+                    let height = if layout.is_touch { 40.0 } else { 20.0 };
+                    ui.put(
+                        Rect::from_center_size(
+                            area.center_bottom() - vec2(0.0, 10.0 + height / 2.0),
+                            vec2(area.width(), height),
+                        ),
+                        egui::Hyperlink::from_label_and_url("Licenses and source", "licenses.html")
+                            .open_in_new_tab(true),
+                    );
+                }
             }
+        }
+        if self.is_opening && !layout.is_wide() {
+            let place = Rect::from_center_size(area.center(), Vec2::splat(40.0));
+            ui.put(place, egui::Spinner::new().size(40.0));
         }
     }
 }
@@ -581,27 +819,40 @@ impl Loaded {
         }
     }
 
-    fn crop_controls(&mut self, ui: &mut Ui) {
+    /// Adds them one by one, so that a row can continue in the next line.
+    fn crop_controls(&mut self, ui: &mut Ui, is_locked: bool) {
         for aspect in Aspect::ALL {
             let button = egui::Button::selectable(self.cropper.aspect() == aspect, aspect.label());
-            if ui
-                .add_enabled(self.cropper.allows(aspect), button)
-                .on_disabled_hover_text("The video is too narrow for this shape.")
-                .clicked()
-            {
+            let is_allowed = self.cropper.allows(aspect);
+            let mut button = ui.add_enabled(is_allowed && !is_locked, button);
+            if !is_allowed {
+                button = button.on_disabled_hover_text("The video is too narrow for this shape.");
+            }
+            if button.clicked() {
                 self.cropper = self.cropper.with_aspect(aspect);
             }
         }
         if ui
-            .button("Reset")
+            .add_enabled(!is_locked, egui::Button::new("Reset"))
             .on_hover_text("Back to the full frame")
             .clicked()
         {
             self.cropper = self.cropper.reset();
         }
         let Crop { x, y, w, h } = self.cropper.crop();
-        ui.label(format!("{w}x{h}"))
+        ui.add_enabled(!is_locked, egui::Label::new(format!("{w}x{h}")))
             .on_hover_text(format!("Left {x}, top {y}"));
+    }
+
+    /// The same in one row that can be scrolled, because the height matters more. A scroll
+    /// bar would lie on the buttons and take their clicks, also while it does not show.
+    fn crop_row(&mut self, ui: &mut Ui, is_locked: bool) {
+        egui::ScrollArea::horizontal()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .scroll_source(egui::scroll_area::ScrollSource::ALL)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| self.crop_controls(ui, is_locked))
+            });
     }
 
     // Preview
@@ -613,12 +864,8 @@ impl Loaded {
         texture: egui::TextureId,
         views: &[ViewMode],
         is_locked: bool,
+        layout: Layout,
     ) {
-        // A single view gets the whole area as its left side.
-        let (left, right) = area.split_left_right_at_fraction(1.0 / views.len() as f32);
-        let panes = views
-            .iter()
-            .zip([("preview", left), ("second preview", right)]);
         let (width, height) = (f64::from(self.info.width), f64::from(self.info.height));
         let frame = Area {
             x: 0.0,
@@ -626,17 +873,44 @@ impl Loaded {
             w: width,
             h: height,
         };
+        // Room for the handles of a box at the edge of the frame.
+        let margin = vec2(layout.margin(14.0), 14.0);
+        let fit = |shown, pane: Rect| View::fit(shown, to_area(pane.shrink2(margin)));
+        // A single view gets the whole area as its first part.
+        let part = 1.0 / views.len() as f32;
+        let beside = area.split_left_right_at_fraction(part);
+        let stacked = area.split_top_bottom_at_fraction(part);
+        // The frame decides and not the crop, or the views would jump during a drag.
+        let is_stacked =
+            !layout.is_wide() && fit(frame, stacked.0).scale > fit(frame, beside.0).scale;
+        let (first, second) = if is_stacked { stacked } else { beside };
+        let panes = views
+            .iter()
+            .zip([("preview", first), ("second preview", second)]);
         let shown = |crop: Crop, mode| match mode {
             ViewMode::Edit => frame,
             ViewMode::Result => crop.into(),
         };
-        // Room for the handles of a box at the edge of the frame.
-        let fit = |shown, pane: Rect| View::fit(shown, to_area(pane.shrink(14.0)));
+        // The thumb of a hand that holds a phone rests on the preview. What another finger does
+        // somewhere else is then no pinch.
+        let fingers = ui.input(|input| input.multi_touch());
+        if self.pinch.map(|(time, _)| time) != fingers.map(|fingers| fingers.start_time) {
+            // The first finger can have moved here from the seek bar.
+            let origin = ui.input(|input| input.pointer.press_origin());
+            self.pinch = fingers.map(|fingers| {
+                let first = fingers.start_pos;
+                let second = fingers.center_pos + (fingers.center_pos - first);
+                let is_here = [origin.unwrap_or(first), first, second]
+                    .iter()
+                    .all(|&finger| area.contains(finger));
+                (fingers.start_time, is_here)
+            });
+        }
         for (&mode, (id, pane)) in panes.clone() {
             let response = ui.interact(pane, egui::Id::unique(id), egui::Sense::drag());
             if !is_locked {
                 let view = fit(shown(self.cropper.crop(), mode), pane);
-                self.edit_crop(ui, &response, view, mode);
+                self.edit_crop(ui, &response, view, mode, layout);
             }
         }
         // Only after all panes, because the drag may belong to any of them.
@@ -656,17 +930,25 @@ impl Loaded {
             let picture = to_rect(view.screen);
             ui.painter().image(texture, picture, uv, Color32::WHITE);
             if mode == ViewMode::Edit {
-                draw_crop_box(ui.painter(), picture, crop_on_screen(crop, view));
+                let crop_box = crop_on_screen(crop, view);
+                draw_crop_box(ui.painter(), picture, crop_box, layout);
             }
         }
     }
 
-    /// Applies drags and the wheel to the crop.
-    fn edit_crop(&mut self, ui: &Ui, response: &egui::Response, view: View, mode: ViewMode) {
+    /// Applies drags, the wheel and two fingers to the crop.
+    fn edit_crop(
+        &mut self,
+        ui: &Ui,
+        response: &egui::Response,
+        view: View,
+        mode: ViewMode,
+        layout: Layout,
+    ) {
         let box_on_screen = crop_on_screen(self.cropper.crop(), view);
         let kind_at = |pointer: Pos2| match mode {
             ViewMode::Result => Some(CropDragKind::Pan),
-            ViewMode::Edit => handle_at(box_on_screen, pointer)
+            ViewMode::Edit => handle_at(box_on_screen, pointer, layout.grab_distance())
                 .map(CropDragKind::Resize)
                 .or_else(|| {
                     box_on_screen
@@ -674,6 +956,17 @@ impl Loaded {
                         .then_some(CropDragKind::Move)
                 }),
         };
+
+        if let Some(fingers) = ui.input(|input| input.multi_touch()) {
+            // The second one ends the drag of the first. Where that began decides which
+            // view they belong to.
+            self.crop_drag = None;
+            let is_pinch = self.pinch.is_some_and(|(_, is_here)| is_here);
+            if is_pinch && response.rect.contains(fingers.start_pos) {
+                self.cropper = pinched(self.cropper, view, mode, fingers);
+            }
+            return;
+        }
 
         if response.drag_started()
             && let Some(origin) = ui.input(|input| input.pointer.press_origin())
@@ -736,43 +1029,88 @@ impl Loaded {
 
     // Playback
 
-    fn transport(&mut self, ui: &mut Ui, controls: &Controls, is_locked: bool) {
+    fn transport(&mut self, ui: &mut Ui, controls: &Controls, is_locked: bool, layout: Layout) {
         let playback = controls.playback();
         let duration = self.info.duration;
         let position = match &self.time_drag {
-            Some(drag) if drag.target == TimeTarget::Playhead => drag.time,
+            Some(drag) if drag.target == TimeTarget::Playhead && drag.time.is_finite() => drag.time,
             _ => playback.position.min(duration),
         };
+        let is_playing = !playback.paused;
+        if layout.is_wide() {
+            ui.horizontal(|ui| {
+                self.play_buttons(ui, controls, is_playing, layout);
+                ui.monospace(format!("{} / {}", clock(position), clock(duration)));
+                ui.separator();
+                self.trim_buttons(ui, controls, position, is_locked, true);
+                let length = self.selection.length();
+                ui.weak(format!("Selected: {}", clock(length)));
+            });
+            self.seek_bar(ui, controls, position, is_playing, is_locked, layout);
+            return;
+        }
+        let is_low = layout.shape == Shape::Low;
         ui.horizontal(|ui| {
-            if play_button(ui, playback.paused).clicked() {
-                self.toggle_playback(controls);
+            layout.tighten(ui);
+            self.play_buttons(ui, controls, is_playing, layout);
+            // As wide as it can get, or it would push the seek bar away under a finger.
+            let width = clock(duration).len();
+            ui.monospace(format!("{:>width$}", clock(position)));
+            self.trim_buttons(ui, controls, position, is_locked, false);
+            if is_low {
+                self.seek_bar(ui, controls, position, is_playing, is_locked, layout);
             }
-            ui.monospace(format!("{} / {}", clock(position), clock(duration)));
-            ui.separator();
-            let selection = self.selection;
-            for (label, hint, start) in [
-                ("In", "I. Starts the selection at the playhead", true),
-                ("Out", "O. Ends the selection before the playhead", false),
-            ] {
-                let button = ui.add_enabled(!is_locked, egui::Button::new(label));
-                if button.on_hover_text(hint).clicked() {
-                    let selection = if start {
-                        selection.starting_at(position)
-                    } else {
-                        selection.ending_at(position)
-                    };
-                    self.select(selection, controls);
-                }
-                let time = if start {
-                    selection.start
+        });
+        if !is_low {
+            self.seek_bar(ui, controls, position, is_playing, is_locked, layout);
+        }
+    }
+
+    fn play_buttons(&self, ui: &mut Ui, controls: &Controls, is_playing: bool, layout: Layout) {
+        // Phones have no arrow keys.
+        if layout.is_touch && step_button(ui, false).clicked() {
+            controls.step(false, false);
+        }
+        if play_button(ui, !is_playing, layout).clicked() {
+            self.toggle_playback(controls);
+        }
+        if layout.is_touch && step_button(ui, true).clicked() {
+            controls.step(true, false);
+        }
+    }
+
+    /// The buttons that set the ends of the selection, with their times if there is room.
+    fn trim_buttons(
+        &mut self,
+        ui: &mut Ui,
+        controls: &Controls,
+        position: f64,
+        is_locked: bool,
+        has_times: bool,
+    ) {
+        let selection = self.selection;
+        for (label, hint, start) in [
+            ("In", "I. Starts the selection at the playhead", true),
+            ("Out", "O. Ends the selection before the playhead", false),
+        ] {
+            let button = ui.add_enabled(!is_locked, egui::Button::new(label));
+            if button.on_hover_text(hint).clicked() {
+                let selection = if start {
+                    selection.starting_at(position)
                 } else {
-                    selection.end
+                    selection.ending_at(position)
                 };
+                self.select(selection, controls);
+            }
+            let time = if start {
+                selection.start
+            } else {
+                selection.end
+            };
+            if has_times {
                 ui.monospace(clock(time));
             }
-            ui.weak(format!("Selected: {}", clock(selection.length())));
-        });
-        self.seek_bar(ui, controls, position, !playback.paused, is_locked);
+        }
     }
 
     /// With `is_locked`, only the playhead can be dragged.
@@ -783,15 +1121,18 @@ impl Loaded {
         position: f64,
         playing: bool,
         is_locked: bool,
+        layout: Layout,
     ) {
-        let (_, area) = ui.allocate_space(vec2(ui.available_width(), 34.0));
+        let scale = layout.scale();
+        let (_, area) = ui.allocate_space(vec2(ui.available_width(), 34.0 * scale));
         let response = ui.interact(area, egui::Id::unique("seek bar"), egui::Sense::drag());
         let duration = self.info.duration;
         // The playhead is dragged in the upper part, the trim handles in the
         // lower one, so that all three can be reached when they meet.
+        let margin = layout.margin(10.0);
         let track = Rect::from_min_max(
-            area.min + vec2(10.0, 8.0),
-            pos2(area.right() - 10.0, area.top() + 16.0),
+            area.min + vec2(margin, 8.0 * scale),
+            pos2(area.right() - margin, area.top() + 16.0 * scale),
         );
         let to_x = |time: f64| track.left() + track.width() * (time / duration) as f32;
         let to_time = |x: f32| {
@@ -802,7 +1143,8 @@ impl Loaded {
         let target_at = |selection: Selection, pointer: Pos2| {
             let distance = |time| (to_x(time) - pointer.x).abs();
             let (start, end) = (distance(selection.start), distance(selection.end));
-            if is_locked || pointer.y < track.bottom() || start.min(end) > GRAB_DISTANCE {
+            let is_far = start.min(end) > layout.grab_distance();
+            if is_locked || pointer.y < track.bottom() || is_far {
                 TimeTarget::Playhead
             } else if start < end || (start == end && pointer.x < to_x(selection.start)) {
                 TimeTarget::Start
@@ -856,13 +1198,15 @@ impl Loaded {
                 controls.set_paused(!drag.resume || !self.selection.contains(time));
             }
         }
-        // egui sees no drag in a click that is shorter than a frame.
+        // egui sees no drag in a click that is shorter than a frame, but it does if a finger
+        // was that fast, because the browser reports a finger twice.
         let clicked = ui.input(|input| {
             let is_click = input.pointer.primary_pressed() && input.pointer.primary_released();
             input.pointer.interact_pos().filter(|_| is_click)
         });
         if let Some(pointer) = clicked
             && self.time_drag.is_none()
+            && !response.drag_stopped()
             && response.contains_pointer()
             && target_at(self.selection, pointer) == TimeTarget::Playhead
         {
@@ -885,8 +1229,8 @@ impl Loaded {
                 vec![
                     pos2(x, track.top()),
                     pos2(x, area.bottom()),
-                    pos2(x + side * 9.0, area.bottom()),
-                    pos2(x + side * 9.0, track.bottom() + 6.0),
+                    pos2(x + side * 9.0 * scale, area.bottom()),
+                    pos2(x + side * 9.0 * scale, track.bottom() + 6.0 * scale),
                     pos2(x + side * 2.0, track.top()),
                 ],
                 ACCENT,
@@ -895,10 +1239,11 @@ impl Loaded {
         }
         let x = to_x(position);
         painter.line_segment(
-            [pos2(x, area.top()), pos2(x, track.bottom() + 4.0)],
+            [pos2(x, area.top()), pos2(x, track.bottom() + 4.0 * scale)],
             (2.0, Color32::WHITE),
         );
-        painter.circle_filled(pos2(x, area.top() + 4.0), 4.0, Color32::WHITE);
+        let radius = 4.0 * scale;
+        painter.circle_filled(pos2(x, area.top() + radius), radius, Color32::WHITE);
     }
 
     /// The time to show while something is dragged in the seek bar.
@@ -919,7 +1264,24 @@ impl Loaded {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _context: &egui::Context, input: &mut egui::RawInput) {
+        // While the page is hidden, eframe gives the same events again later.
+        if input.viewport().visible() != Some(false) {
+            self.fingers.filter(&mut input.events);
+        }
+    }
+
     fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        // It can change, for example with a mouse on a tablet.
+        let is_touch = files::is_touch();
+        if is_touch != self.is_touch {
+            self.is_touch = is_touch;
+            let mut style = egui::Theme::Dark.default_style();
+            if is_touch {
+                enlarge(&mut style);
+            }
+            context.set_style_of(egui::Theme::Dark, style);
+        }
         while let Ok(message) = self.messages.try_recv() {
             self.handle_message(message);
         }
@@ -932,6 +1294,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let texture = self.player.texture_id(frame);
         let context = ui.ctx().clone();
+        let mut layout = Layout::new(context.content_rect().size(), self.is_touch);
+        if cfg!(not(target_arch = "wasm32")) {
+            // Its window cannot get small, but Ctrl and + make everything larger.
+            layout.shape = Shape::Wide;
+        }
         self.shortcuts(&context, frame);
         if let Err(error) = self.player.render() {
             self.show_error(error);
@@ -939,23 +1306,62 @@ impl eframe::App for App {
 
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(4.0);
-            self.toolbar(ui, frame);
+            self.toolbar(ui, frame, layout);
             ui.add_space(4.0);
         });
+        // The progress of an export and its Cancel button always show.
+        let is_locked = self.export.is_some();
+        let has_export = layout.is_wide() || self.wants_export || is_locked;
+        let is_sheet = has_export && layout.shape == Shape::Narrow;
         if let Some(clip) = &mut self.clip {
-            egui::Panel::bottom("transport").show(ui, |ui| {
-                ui.add_space(4.0);
-                clip.transport(ui, &self.player.controls, self.export.is_some());
-                ui.add_space(4.0);
-            });
-            egui::Panel::right("export")
-                .resizable(false)
-                .exact_size(250.0)
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.export_panel(ui, frame))
+            let controls = &self.player.controls;
+            if !is_sheet {
+                egui::Panel::bottom("transport").show(ui, |ui| {
+                    ui.add_space(4.0);
+                    if layout.shape == Shape::Narrow {
+                        ui.scope(|ui| {
+                            layout.tighten(ui);
+                            clip.crop_row(ui, is_locked);
+                        });
+                    }
+                    clip.transport(ui, controls, is_locked, layout);
+                    ui.add_space(4.0);
                 });
+            } else {
+                // The seek bar is gone, so nobody else would end a drag there.
+                if clip.time_drag.take().is_some() {
+                    controls.set_loop(clip.selection.start, clip.selection.end);
+                }
+                // Nothing on the screen could stop it.
+                if !controls.playback().paused {
+                    controls.set_paused(true);
+                }
+            }
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| self.preview(ui, texture));
+        if self.clip.is_some() && has_export {
+            if is_sheet {
+                self.short_export_panel(ui, frame, layout);
+            } else {
+                egui::Panel::right("export")
+                    .resizable(false)
+                    .exact_size(if layout.is_touch { 280.0 } else { 250.0 })
+                    .show(ui, |ui| {
+                        // Large controls need more height than a tablet on its side has.
+                        let fits = if layout.is_touch {
+                            ui.available_height() > 650.0
+                        } else {
+                            layout.is_wide() || ui.available_height() > 500.0
+                        };
+                        if fits {
+                            egui::ScrollArea::vertical()
+                                .show(ui, |ui| self.export_panel(ui, frame, layout));
+                        } else {
+                            self.short_export_panel(ui, frame, layout);
+                        }
+                    });
+            }
+        }
+        egui::CentralPanel::no_frame().show(ui, |ui| self.preview(ui, frame, texture, layout));
 
         if context.input(|input| !input.raw.hovered_files.is_empty()) {
             let painter = context.layer_painter(egui::LayerId::new(
@@ -982,8 +1388,46 @@ impl eframe::App for App {
     }
 }
 
+/// Adds a slider for fingers. The field for its number is left out, because the keyboard
+/// of a phone would cover it.
+fn add_slider<T: Copy + Default + Send + Sync + 'static>(
+    ui: &mut Ui,
+    value: &mut T,
+    slider: impl FnOnce(&mut T) -> egui::Slider<'_>,
+) {
+    ui.spacing_mut().slider_width = 110.0;
+    let before = *value;
+    let response = ui.add(slider(value).show_value(false));
+
+    // The slider takes every finger that goes down on it, but one that then moves up or down
+    // wants to scroll the panel. Has the value from before, and what the finger wants.
+    let id = response.id.with("finger");
+    if response.drag_started() {
+        ui.data_mut(|data| data.insert_temp(id, (before, None::<bool>)));
+    }
+    let Some((before, mut is_scroll)) = ui.data(|data| data.get_temp::<(T, Option<bool>)>(id))
+    else {
+        return;
+    };
+    if is_scroll.is_none()
+        && let Some(moved) = ui.input(|input| input.pointer.total_drag_delta())
+        && moved.length() > 6.0
+    {
+        is_scroll = Some(moved.y.abs() > moved.x.abs());
+        ui.data_mut(|data| data.insert_temp(id, (before, is_scroll)));
+    }
+    if is_scroll == Some(true) {
+        *value = before;
+        let moved = vec2(0.0, ui.input(|input| input.pointer.delta().y));
+        ui.scroll_with_delta_animation(moved, egui::style::ScrollAnimation::none());
+    }
+    if !response.dragged() {
+        ui.data_mut(|data| data.remove_temp::<(T, Option<bool>)>(id));
+    }
+}
+
 /// The controls for everything the user can choose about an export.
-fn export_settings(ui: &mut Ui, settings: &mut Settings, job: &Job) {
+fn export_settings(ui: &mut Ui, settings: &mut Settings, job: &Job, is_touch: bool) {
     let choose = |ui: &mut Ui, id: &str, selected: String, options: &mut dyn FnMut(&mut Ui)| {
         egui::ComboBox::from_id_salt(id)
             .selected_text(selected)
@@ -1040,19 +1484,44 @@ fn export_settings(ui: &mut Ui, settings: &mut Settings, job: &Job) {
             }
             if codec.has_target_size() && settings.limit_size {
                 ui.label("At most");
-                ui.add(
-                    egui::DragValue::new(&mut settings.megabytes)
-                        .range(0.1..=100_000.0)
-                        .speed(0.1)
-                        .max_decimals(1)
-                        .suffix(" MB"),
-                );
+                if is_touch {
+                    ui.horizontal(|ui| {
+                        add_slider(ui, &mut settings.megabytes, |megabytes| {
+                            egui::Slider::new(megabytes, 1.0..=2000.0)
+                                .logarithmic(true)
+                                .max_decimals(1)
+                                .clamping(egui::SliderClamping::Edits)
+                        });
+                        ui.label(format!("{} MB", settings.megabytes));
+                    });
+                } else {
+                    ui.add(
+                        egui::DragValue::new(&mut settings.megabytes)
+                            .range(0.1..=100_000.0)
+                            .speed(0.1)
+                            .max_decimals(1)
+                            .suffix(" MB"),
+                    );
+                }
                 ui.end_row();
             } else if let Some(range) = codec.quality_range() {
                 ui.label("Quality");
-                ui.spacing_mut().slider_width = 90.0;
-                ui.add(egui::Slider::new(&mut settings.quality, range))
-                    .on_hover_text("Lower is better and makes a larger file");
+                if is_touch {
+                    // Fingers get no hover text from a slider.
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            add_slider(ui, &mut settings.quality, |quality| {
+                                egui::Slider::new(quality, range)
+                            });
+                            ui.label(settings.quality.to_string());
+                        });
+                        ui.weak("Lower is better");
+                    });
+                } else {
+                    ui.spacing_mut().slider_width = 90.0;
+                    ui.add(egui::Slider::new(&mut settings.quality, range))
+                        .on_hover_text("Lower is better and makes a larger file");
+                }
                 ui.end_row();
             }
 
@@ -1125,14 +1594,35 @@ fn crop_on_screen(crop: Crop, view: View) -> Rect {
     )
 }
 
+/// Moves and scales the crop with two fingers. What was under them stays there: the box in
+/// the edit view, the picture in the result view.
+fn pinched(cropper: Cropper, view: View, mode: ViewMode, fingers: egui::MultiTouchInfo) -> Cropper {
+    let moved = fingers.translation_delta;
+    let before = fingers.center_pos - moved;
+    let (x, y) = view.to_video(before.x.into(), before.y.into());
+    let (dx, dy) = (
+        f64::from(moved.x) / view.scale,
+        f64::from(moved.y) / view.scale,
+    );
+    // Two fingers at the same place have no distance to compare with.
+    let zoom = f64::from(fingers.zoom_delta);
+    let zoom = if zoom.is_normal() { zoom } else { 1.0 };
+    match mode {
+        ViewMode::Edit => cropper.zoomed(x, y, zoom).moved(dx, dy),
+        ViewMode::Result => cropper
+            .zoomed(x, y, 1.0 / zoom)
+            .moved(-dx / zoom, -dy / zoom),
+    }
+}
+
 /// Where a handle of the crop box is on the screen.
 fn handle_position(crop: Rect, handle: Handle) -> Pos2 {
     crop.center() + crop.size() / 2.0 * vec2(handle.x.into(), handle.y.into())
 }
 
-fn handle_at(crop: Rect, pointer: Pos2) -> Option<Handle> {
+fn handle_at(crop: Rect, pointer: Pos2, grab_distance: f32) -> Option<Handle> {
     // In a small box the handles must leave some room to grab the box itself.
-    let reach = GRAB_DISTANCE.min(crop.size().min_elem() / 4.0).max(4.0);
+    let reach = grab_distance.min(crop.size().min_elem() / 4.0).max(4.0);
     Handle::ALL.into_iter().find(|&handle| {
         let offset = pointer - handle_position(crop, handle);
         offset.x.abs() <= reach && offset.y.abs() <= reach
@@ -1140,7 +1630,7 @@ fn handle_at(crop: Rect, pointer: Pos2) -> Option<Handle> {
 }
 
 /// Dims everything outside the crop and draws the box with its handles.
-fn draw_crop_box(painter: &egui::Painter, frame: Rect, crop: Rect) {
+fn draw_crop_box(painter: &egui::Painter, frame: Rect, crop: Rect, layout: Layout) {
     let dim = Color32::from_black_alpha(160);
     for outside in [
         Rect::from_min_max(frame.min, pos2(frame.right(), crop.top())),
@@ -1160,7 +1650,8 @@ fn draw_crop_box(painter: &egui::Painter, frame: Rect, crop: Rect) {
     }
     painter.rect_stroke(crop, 0.0, (1.5, Color32::WHITE), egui::StrokeKind::Middle);
     for handle in Handle::ALL {
-        let square = Rect::from_center_size(handle_position(crop, handle), vec2(8.0, 8.0));
+        let size = Vec2::splat(8.0 * layout.scale());
+        let square = Rect::from_center_size(handle_position(crop, handle), size);
         painter.rect(
             square,
             1.0,
@@ -1172,27 +1663,75 @@ fn draw_crop_box(painter: &egui::Painter, frame: Rect, crop: Rect) {
 }
 
 /// A play or pause button. Drawn, because egui's fonts have no pause sign.
-fn play_button(ui: &mut Ui, paused: bool) -> egui::Response {
-    let button = ui
-        .add_sized([28.0, 20.0], egui::Button::new(""))
-        .on_hover_text("Space");
+fn play_button(ui: &mut Ui, paused: bool, layout: Layout) -> egui::Response {
+    let hint = if layout.is_touch {
+        "Play or pause"
+    } else {
+        "Space"
+    };
+    let button = icon_button(ui).on_hover_text(hint);
     let center = button.rect.center();
     let color = ui.visuals().text_color();
+    let scale = layout.scale();
     if paused {
         ui.painter().add(egui::Shape::convex_polygon(
             [vec2(-4.0, -6.0), vec2(6.0, 0.0), vec2(-4.0, 6.0)]
-                .map(|corner| center + corner)
+                .map(|corner| center + corner * scale)
                 .to_vec(),
             color,
             egui::Stroke::NONE,
         ));
     } else {
         for x in [-3.5, 3.5] {
-            let bar = Rect::from_center_size(center + vec2(x, 0.0), vec2(3.0, 11.0));
+            let size = vec2(3.0, 11.0) * scale;
+            let bar = Rect::from_center_size(center + vec2(x * scale, 0.0), size);
             ui.painter().rect_filled(bar, 0.0, color);
         }
     }
     button
+}
+
+/// A button for the next or the previous frame, which only fingers need.
+fn step_button(ui: &mut Ui, forward: bool) -> egui::Response {
+    let (hint, side) = if forward {
+        ("One frame forward", 1.0)
+    } else {
+        ("One frame back", -1.0)
+    };
+    let button = icon_button(ui).on_hover_text(hint);
+    let center = button.rect.center();
+    let color = ui.visuals().text_color();
+    ui.painter().add(egui::Shape::convex_polygon(
+        [vec2(-2.0, -7.0), vec2(8.0, 0.0), vec2(-2.0, 7.0)]
+            .map(|corner| center + corner * vec2(side, 1.0))
+            .to_vec(),
+        color,
+        egui::Stroke::NONE,
+    ));
+    let bar = Rect::from_center_size(center - vec2(7.0 * side, 0.0), vec2(3.0, 14.0));
+    ui.painter().rect_filled(bar, 0.0, color);
+    button
+}
+
+/// A button without a text, to draw on.
+fn icon_button(ui: &mut Ui) -> egui::Response {
+    let height = ui.spacing().interact_size.y;
+    ui.add_sized([height.max(28.0), height], egui::Button::new(""))
+}
+
+/// Makes everything large enough for fingers.
+fn enlarge(style: &mut egui::Style) {
+    for font in style.text_styles.values_mut() {
+        font.size *= 1.2;
+    }
+    let spacing = &mut style.spacing;
+    spacing.interact_size = Vec2::splat(40.0);
+    spacing.button_padding = vec2(10.0, 4.0);
+    spacing.icon_width = 22.0;
+    spacing.icon_width_inner = 13.0;
+    spacing.icon_spacing = 8.0;
+    // Room for more rows of an open list.
+    spacing.combo_height = 300.0;
 }
 
 /// Formats seconds as `1:02:03.456`, without the hour if there is none.
@@ -1248,6 +1787,67 @@ mod tests {
             });
             // Nothing draws them, and egui insists that somebody does.
             output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn the_layout_follows_the_window() {
+        for (width, height, is_touch, expected) in [
+            // The smallest window of the desktop app.
+            (800.0, 520.0, false, Shape::Wide),
+            (739.0, 520.0, false, Shape::Low),
+            (500.0, 460.0, false, Shape::Narrow),
+            (400.0, 300.0, false, Shape::Low),
+            // Phones, and half of the screen of one.
+            (320.0, 480.0, true, Shape::Narrow),
+            (393.0, 659.0, true, Shape::Narrow),
+            (393.0, 330.0, true, Shape::Low),
+            (667.0, 325.0, true, Shape::Low),
+            (932.0, 380.0, true, Shape::Low),
+            // Tablets.
+            (820.0, 1106.0, true, Shape::Low),
+            (1180.0, 746.0, true, Shape::Wide),
+        ] {
+            let layout = Layout::new(vec2(width, height), is_touch);
+            assert_eq!(layout.shape, expected, "{width}x{height}, {is_touch}");
+        }
+    }
+
+    #[test]
+    fn two_fingers_change_the_crop() {
+        let area = |w, h| Area {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        };
+        // One pixel of the video is half a point on the screen.
+        let view = View::fit(area(1000.0, 1000.0), area(500.0, 500.0));
+        let cropper = Cropper::new(1000, 1000).zoomed(500.0, 500.0, 0.5);
+        let crop = |x, y, w, h| Crop { x, y, w, h };
+        assert_eq!(cropper.crop(), crop(250, 250, 500, 500));
+
+        // They were around the middle of the crop, and move by 20 points to the right.
+        let fingers = |zoom_delta| egui::MultiTouchInfo {
+            start_time: 0.0,
+            start_pos: pos2(250.0, 250.0),
+            center_pos: pos2(270.0, 250.0),
+            num_touches: 2,
+            zoom_delta,
+            zoom_delta_2d: Vec2::splat(zoom_delta),
+            rotation_delta: 0.0,
+            translation_delta: vec2(20.0, 0.0),
+            force: 0.0,
+        };
+        let pinched = |mode, zoom| pinched(cropper, view, mode, fingers(zoom)).crop();
+        // The box goes along with them.
+        assert_eq!(pinched(ViewMode::Edit, 0.6), crop(390, 350, 300, 300));
+        assert_eq!(pinched(ViewMode::Edit, 1.6), crop(140, 100, 800, 800));
+        // Here the picture does, which is the other way round.
+        assert_eq!(pinched(ViewMode::Result, 1.25), crop(268, 300, 400, 400));
+        // Fingers at the same place have no distance.
+        for zoom in [0.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(pinched(ViewMode::Edit, zoom), crop(290, 250, 500, 500));
         }
     }
 

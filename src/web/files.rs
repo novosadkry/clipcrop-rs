@@ -6,7 +6,10 @@ use std::{
     rc::Rc,
 };
 
-use eframe::{egui, web_sys};
+use eframe::{
+    egui::{self, Event, TouchId, TouchPhase},
+    web_sys,
+};
 use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
 
 use super::{
@@ -68,6 +71,87 @@ async fn start() -> Result<(), JsValue> {
     // It lives as long as the page.
     std::mem::forget(runner);
     Ok(())
+}
+
+/// Keeps other fingers than the first one from acting as the mouse. eframe reports a press
+/// and a release for each of them, but at the place of the first one, which would click
+/// there.
+#[derive(Default)]
+pub struct Fingers {
+    down: Vec<TouchId>,
+    /// The one that went down when there was no other, until it is lifted.
+    first: Option<TouchId>,
+}
+
+impl Fingers {
+    pub fn filter(&mut self, events: &mut Vec<Event>) {
+        let mut at = 0;
+        while at < events.len() {
+            let Event::Touch { phase, .. } = events[at] else {
+                at += 1;
+                continue;
+            };
+            // One event of the page can be about several fingers. eframe reports the mouse
+            // first and then each of them.
+            let ids: Vec<_> = events[at..]
+                .iter()
+                .map_while(|event| match event {
+                    Event::Touch {
+                        id, phase: same, ..
+                    } if *same == phase => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            let mut next = at + ids.len();
+            let mouse = match (phase, &events[..at]) {
+                (TouchPhase::Start, [.., Event::PointerButton { pressed: true, .. }]) => 1,
+                (
+                    TouchPhase::End,
+                    [
+                        ..,
+                        Event::PointerButton { pressed: false, .. },
+                        Event::PointerGone,
+                    ],
+                ) => 2,
+                _ => 0,
+            };
+            let is_first = match phase {
+                TouchPhase::Start => {
+                    let is_first = self.down.is_empty();
+                    if is_first {
+                        self.first = ids.first().copied();
+                    }
+                    self.down.extend(ids);
+                    is_first
+                }
+                TouchPhase::End | TouchPhase::Cancel => {
+                    let is_first = self.first.is_some_and(|first| ids.contains(&first));
+                    if is_first {
+                        self.first = None;
+                    }
+                    self.down.retain(|id| !ids.contains(id));
+                    is_first
+                }
+                TouchPhase::Move => true,
+            };
+            if !is_first {
+                let mut drop = at - mouse..at;
+                if phase == TouchPhase::End && self.first.is_none() {
+                    // After the first one is lifted, eframe moves the mouse with another. The
+                    // mouse must go when that one is lifted too, or a hover text stays.
+                    drop.end = drop.start + mouse.min(1);
+                }
+                next -= drop.len();
+                events.drain(drop);
+            }
+            at = next;
+        }
+    }
+}
+
+/// Whether the user points with a finger, as on phones and tablets.
+pub fn is_touch() -> bool {
+    Engine::is_touch()
 }
 
 pub fn set_title(_context: &egui::Context, title: String) {

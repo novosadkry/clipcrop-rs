@@ -10,6 +10,8 @@
         margin: 0;
         height: 100%;
         overflow: hidden;
+        /* Pulling down must not reload the page. */
+        overscroll-behavior: none;
         background: #1b1b1b;
         color: #ccc;
         font: 16px system-ui, sans-serif;
@@ -23,6 +25,10 @@
         width: 100%;
         flex: 1;
         min-height: 0;
+        /* Fingers belong to the app, not to the browser's own zoom and menus. */
+        touch-action: none;
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
       }
       #update {
         /* Above the message of a failed start. */
@@ -40,6 +46,12 @@
       }
       #update button {
         font: inherit;
+      }
+      @media (pointer: coarse) {
+        #update button {
+          min-height: 40px;
+          padding: 0 1rem;
+        }
       }
       #message {
         position: absolute;

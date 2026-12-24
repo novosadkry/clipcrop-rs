@@ -11,6 +11,7 @@ import {
 } from 'mediabunny';
 import type { Clip } from './clip.ts';
 import { NOT_LOADED, type Order } from './messages.ts';
+import { patience } from './patience.ts';
 import { Resampler } from './resample.ts';
 import { SoundReader } from './sound.ts';
 
@@ -227,13 +228,13 @@ async function decode(config: AudioDecoderConfig, packets: EncodedPacket[], leng
 }
 
 async function inTime<T>(work: Promise<T>, seconds = PATIENCE): Promise<T> {
-  let timer = 0;
+  let stopWaiting = () => {};
   const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(HANGS)), seconds * 1000);
+    stopWaiting = patience(seconds, () => reject(new Error(HANGS)));
   });
   try {
     return await Promise.race([work, limit]);
   } finally {
-    clearTimeout(timer);
+    stopWaiting();
   }
 }

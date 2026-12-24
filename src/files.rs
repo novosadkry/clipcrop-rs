@@ -64,6 +64,20 @@ fn spawn(mailbox: &Mailbox, work: impl FnOnce() -> Message + Send + 'static) -> 
     thread::spawn(move || mailbox.send(work()))
 }
 
+/// Keeps other fingers than the first one from acting as the mouse. Here `winit` and egui
+/// do that.
+#[derive(Default)]
+pub struct Fingers;
+
+impl Fingers {
+    pub fn filter(&mut self, _events: &mut Vec<egui::Event>) {}
+}
+
+/// Whether the user points with a finger. The window is made for a mouse.
+pub fn is_touch() -> bool {
+    false
+}
+
 pub fn set_title(context: &egui::Context, title: String) {
     context.send_viewport_cmd(ViewportCommand::Title(title));
 }

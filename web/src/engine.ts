@@ -19,6 +19,13 @@ export class Engine {
   readonly #infos = new Map<string, Info>();
   /** Those that were pasted or opened from Explorer. */
   #given: string[] = [];
+  /** Matches if the user points with a finger. A PC with a touchscreen has a mouse too. */
+  readonly #finger = matchMedia('(pointer: coarse)');
+  /**
+   * egui reacts to `pointerup`. For Safari, only the `touchend` after it is the user's wish,
+   * and without one it opens no file dialog.
+   */
+  #lifted: Promise<void> = Promise.resolve();
   /** Asks egui to draw again. */
   #wake: () => void = () => {};
 
@@ -33,6 +40,39 @@ export class Engine {
       (error) => this.player.fail(error),
     );
     this.player = new Player(this.#media, this.#screen, wake);
+    this.#finger.addEventListener('change', wake);
+    // eframe takes the first finger for a mouse. It would do so with a second one too for a
+    // moment, and what the first one drags would jump there. Touch events have all fingers.
+    for (const type of ['pointerdown', 'pointerup'] as const) {
+      addEventListener(
+        type,
+        (event) => {
+          if (event.pointerType === 'mouse') return;
+          if (!event.isPrimary) event.stopPropagation();
+          else if (type === 'pointerup') this.#lifted = touchEnd();
+        },
+        { capture: true },
+      );
+    }
+    // The system can take a finger away, for a gesture of its own. eframe does not end the
+    // drag then, but it does so when the finger is lifted. Before that the finger seems to
+    // move far away, or egui would take it for a tap on what is there.
+    const onCancel = (event: TouchEvent) => {
+      event.stopPropagation();
+      const { touches, targetTouches, changedTouches } = event;
+      const away = Array.from(changedTouches, ({ identifier, clientX, clientY, force }) => ({
+        identifier,
+        clientX: clientX + 10_000,
+        clientY,
+        force,
+      }));
+      const far = Object.assign(away, { item: (index: number) => away[index] ?? null });
+      for (const [type, changed] of [['touchmove', far], ['touchend', changedTouches]] as const) {
+        const copy = new Event(type, { bubbles: true, cancelable: true });
+        event.target?.dispatchEvent(Object.assign(copy, { touches, targetTouches, changedTouches: changed }));
+      }
+    };
+    addEventListener('touchcancel', onCancel, { capture: true });
     // egui listens to this event too, and takes it when the clipboard has no text.
     const onPaste = (event: ClipboardEvent) => {
       const files = [...(event.clipboardData?.files ?? [])];
@@ -56,6 +96,10 @@ export class Engine {
     this.#wake = wake;
   }
 
+  isTouch(): boolean {
+    return this.#finger.matches;
+  }
+
   // Files
 
   addFile(file: File): string {
@@ -71,20 +115,23 @@ export class Engine {
   }
 
   /** Shows the browser's file dialog. */
-  chooseFile(): Promise<string | undefined> {
-    return new Promise((resolve) => {
-      // Without a click or key the browser would show nothing and not say so.
-      if (navigator.userActivation && !navigator.userActivation.isActive) return resolve(undefined);
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = TYPES;
-      input.onchange = () => {
-        const file = input.files?.[0];
-        resolve(file && this.addFile(file));
-      };
+  async chooseFile(): Promise<string | undefined> {
+    await this.#lifted;
+    // Without a click or key the browser would show nothing and not say so.
+    if (navigator.userActivation && !navigator.userActivation.isActive) return undefined;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = TYPES;
+    // Safari can forget one that is not in the page, and then never tells what was chosen.
+    input.hidden = true;
+    document.body.append(input);
+    const file = await new Promise<File | undefined>((resolve) => {
+      input.onchange = () => resolve(input.files?.[0]);
       input.oncancel = () => resolve(undefined);
       input.click();
     });
+    input.remove();
+    return file && this.addFile(file);
   }
 
   /** The files that were pasted or opened from Explorer since the last call. */
@@ -181,4 +228,12 @@ export class Engine {
   download(name: string): void {
     this.exporter.download(name);
   }
+}
+
+/** Waits for the next `touchend`, which follows at once when a finger was lifted. */
+function touchEnd(): Promise<void> {
+  return new Promise((resolve) => {
+    addEventListener('touchend', () => resolve(), { capture: true, once: true });
+    setTimeout(resolve, 300);
+  });
 }

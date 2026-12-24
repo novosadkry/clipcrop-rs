@@ -33,7 +33,7 @@ function explain(error: unknown, unreadable: string): string {
     const { name } = error as DOMException;
     return name === 'EncodingError' || name === 'DataError'
       ? 'the browser could not decode it. It may be damaged.'
-      : 'this browser cannot play this video on this PC. It may be too large for the graphics card.';
+      : 'this browser cannot play this video on this device. It may be too large for the graphics card.';
   }
   const text = error instanceof Error ? error.message : String(error);
   // The first ones are Chromium's words, and the last one is Firefox's.

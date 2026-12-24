@@ -4,7 +4,7 @@
 
 A Windows app that crops, zooms and trims one video clip. You see the result live while you edit, and NVIDIA cards can speed up the export.
 
-For everyday clips there is also a [web version](https://novosadkry.github.io/clipcrop-rs/), with the same interface and nothing to install.
+For everyday clips there is also a [web version](https://novosadkry.github.io/clipcrop-rs/), with the same interface and nothing to install. It also has a layout for phones.
 
 ## Download
 
@@ -47,7 +47,7 @@ What it does not do, and rare cases where the preview differs from the export, i
 
 ## Web version
 
-Open **[novosadkry.github.io/clipcrop-rs](https://novosadkry.github.io/clipcrop-rs/)**. Your videos stay on your PC: the page reads and exports them itself and uploads nothing.
+Open **[novosadkry.github.io/clipcrop-rs](https://novosadkry.github.io/clipcrop-rs/)**. Your videos stay on your device: the page reads and exports them itself and uploads nothing.
 
 After the first visit it also starts without internet. In Chrome and Edge you can install it with the button in the address bar. Then Explorer offers it under "Open with".
 
@@ -58,6 +58,17 @@ After the first visit it also starts without internet. In Chrome and Edge you ca
 | HEVC videos | with a suitable graphics card | no | not tested |
 | HDR videos | shown and exported with normal colours | colours are too pale | not tested |
 | Install it, "Open with" | yes | no | no |
+
+### On a phone or tablet
+
+The layout fits small screens, upright and on their side. Drag the box and its handles with one finger, and zoom with two. "Export" at the top opens the export settings, unless they already show on the right. Keep the page open until an export is finished, because phones stop pages in the background.
+
+- **Android:** use Chrome or Samsung Internet. Firefox for Android cannot decode videos for a page.
+- **iPhone and iPad:** use Safari with iOS 26 or newer. Older versions have no sound or cannot export. Private tabs cannot export.
+
+This was only tested in a simulation, not yet on a real phone.
+
+### Compared with the Windows app
 
 The Windows app can do more:
 

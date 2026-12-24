@@ -18,7 +18,10 @@ function stop(text: string): void {
 
 async function run(): Promise<void> {
   if (!('VideoDecoder' in globalThis)) {
-    return stop('ClipCrop needs a browser that can decode videos, such as a current Chrome, Edge or Firefox.');
+    return stop(
+      'ClipCrop needs a browser that can decode videos, such as a current Chrome, Edge or Firefox. ' +
+        'On Android, Firefox cannot do that. On an iPhone or iPad, update the system.',
+    );
   }
   // Not on the real canvas, which would then have to keep these settings.
   if (!document.createElement('canvas').getContext('webgl2')) {

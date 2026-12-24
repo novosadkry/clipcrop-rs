@@ -1,12 +1,13 @@
 // Encodes the pictures of an export. Runs in the export worker.
 import { EncodedPacket, EncodedVideoPacketSource, type VideoCodec } from 'mediabunny';
 import type { Showing } from './cut.ts';
+import { patience } from './patience.ts';
 import { COLOURS } from './render.ts';
 
 /** How many pictures wait for the encoder. More would only take memory. */
 const MOST_WAITING = 4;
-/** Milliseconds without any result. Some encoders neither go on nor fail. */
-const PATIENCE = 20_000;
+/** Seconds without any result. Some encoders neither go on nor fail. */
+const PATIENCE = 20;
 
 /** The encoder itself failed, so another one may do better. */
 export class EncoderFailure extends Error {}
@@ -96,9 +97,9 @@ export class PictureEncoder {
   async #wait(isDone: () => boolean): Promise<void> {
     while (this.#error === null && !isDone()) {
       const isAlive = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), PATIENCE);
+        const stopWaiting = patience(PATIENCE, () => resolve(false));
         this.#wake = () => {
-          clearTimeout(timer);
+          stopWaiting();
           resolve(true);
         };
       });

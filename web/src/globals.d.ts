@@ -35,3 +35,8 @@ interface ServiceWorkerScope {
 interface Window {
   launchQueue?: { setConsumer(consumer: (params: { files: FileSystemFileHandle[] }) => void): void };
 }
+
+/** What the page plays. Only Safari has it. */
+interface Navigator {
+  audioSession?: { type: 'auto' | 'playback' };
+}

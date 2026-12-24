@@ -3,6 +3,7 @@
 import { EncoderFailure, type Encoding } from './encoder.ts';
 import { codecString } from './levels.ts';
 import type { Codec, Container, Order } from './messages.ts';
+import { patience } from './patience.ts';
 
 type VideoCodec = Exclude<Codec, 'gif'>;
 
@@ -18,8 +19,8 @@ const PAIRS: [Container, VideoCodec][] = [
   ['webm', 'av1'],
   ['webm', 'vp9'],
 ];
-/** Milliseconds for a few pictures. Some encoders neither answer nor fail. */
-const PATIENCE = 10_000;
+/** Seconds for a few pictures. Some encoders neither answer nor fail. */
+const PATIENCE = 10;
 /** Software encodes a small picture for the test. It is slow, and the size changes nothing. */
 const [SMALL_WIDTH, SMALL_HEIGHT] = [320, 180];
 /** More is never needed, and encoders refuse much higher ones. As in `src/settings.rs`. */
@@ -62,7 +63,7 @@ export function checkBrowser(codec: Codec): void {
 /** Why there is no encoder at all for an export. */
 export function refuse({ codec, width, height }: Pick<Order, 'codec' | 'width' | 'height'>): Error {
   const name = NAMES[codec as VideoCodec];
-  return new Error(`This browser cannot encode ${name} with ${width}x${height} pixels on this PC. Choose another codec or size.`);
+  return new Error(`This browser cannot encode ${name} with ${width}x${height} pixels on this device. Choose another codec or size.`);
 }
 
 /**
@@ -224,12 +225,20 @@ export async function encodeFew(
   frames: Iterable<VideoFrame> | AsyncIterable<VideoFrame>,
 ): Promise<number[]> {
   const sizes: number[] = [];
-  let timer = 0;
+  let stopWaiting = () => {};
   let encoder: VideoEncoder | null = null;
   try {
     const failed = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new EncoderFailure('It does not answer.')), PATIENCE);
-      encoder = new VideoEncoder({ output: (chunk) => sizes.push(chunk.byteLength), error: reject });
+      stopWaiting = patience(PATIENCE, () => reject(new EncoderFailure('It does not answer.')));
+      const output = (chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata) => {
+        // On some phones, sides that are no multiple of 16 are cut off, without an error.
+        const { codedWidth = config.width, codedHeight = config.height } = meta?.decoderConfig ?? {};
+        if (codedWidth < config.width || codedHeight < config.height) {
+          reject(new EncoderFailure('It cuts off a part of the picture.'));
+        }
+        sizes.push(chunk.byteLength);
+      };
+      encoder = new VideoEncoder({ output, error: reject });
     });
     const work = async (encoder: VideoEncoder) => {
       encoder.configure(config);
@@ -244,7 +253,7 @@ export async function encodeFew(
     };
     await Promise.race([work(encoder!), failed]);
   } finally {
-    clearTimeout(timer);
+    stopWaiting();
     if (encoder!.state !== 'closed') encoder!.close();
   }
   return sizes;

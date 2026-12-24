@@ -142,7 +142,8 @@ export class Speaker {
 
   /** Browsers allow sound only after a click or a key. */
   allow(): void {
-    if (this.#run && this.#context.state === 'suspended') void this.#context.resume();
+    // iPhones have one more state, "interrupted", for example after a call.
+    if (this.#run && this.#context.state !== 'running') this.#context.resume().catch(() => {});
   }
 
   close(): void {

@@ -352,11 +352,11 @@ Marked `#[ignore]` and run on the owner's PC with `cargo test -- --ignored`. The
 
 ## 8. Web version
 
-The same interface, compiled to WebAssembly, for clips that do not need the desktop app. No install and no upload: a video never leaves the PC. GitHub Pages hosts it. For other servers there is a `Dockerfile`, which builds the site and serves it with Caddy.
+The same interface, compiled to WebAssembly, for clips that do not need the desktop app. No install and no upload: a video never leaves the device. GitHub Pages hosts it. For other servers there is a `Dockerfile`, which builds the site and serves it with Caddy.
 
 ### What it does
 
-Same layout, shortcuts, crop box, both views, trim and loop as on the desktop.
+Same layout, shortcuts, crop box, both views, trim and loop as on the desktop. Phones, tablets and small windows get another layout, see below.
 
 | | Chrome, Edge | Firefox 164+ | Safari (untested) |
 |---|---|---|---|
@@ -374,6 +374,44 @@ Left to the desktop app, and the web app says so:
 - Output: MOV and ProRes, HDR and 10-bit. It is always 8-bit SDR.
 - "Show in folder", the names of decoder and GPU or CPU path, and the Paste button. Ctrl+V works.
 
+### Phones, tablets and small windows
+
+No real phone or tablet has run it yet, so everything here about their browsers is **unverified**. It comes from their release notes and source code of December 2026.
+
+| | Expected |
+|---|---|
+| Android: Chrome 113+, Samsung Internet 23+ | everything, HEVC and the speed depend on the device |
+| Android: Firefox | nothing, it has no WebCodecs |
+| iPhone, iPad: every browser, from iOS 26 on | everything, but AV1 clips only on devices with a decoder for them, and no export in a private tab |
+| iPhone, iPad: iOS 17 and 18 | preview and export are silent |
+
+`Layout` in `main.rs` chooses the arrangement from the size of the window in points. The desktop app always uses the first one.
+
+| | When | What is different |
+|---|---|---|
+| Wide | from 740x450, with a finger from 1000x500 | nothing |
+| Narrow, a phone held upright | less than 640 wide, and at least 450 high or higher than wide | crop buttons, playback buttons and seek bar are below one another at the bottom. The export panel takes their place and pauses playback |
+| Low, a phone on its side | everything else | crop buttons are in the toolbar, playback buttons and seek bar in one row. The export panel is on the right |
+
+- Outside of the wide layout, the button "Export" opens and closes the export panel. During an export it is always open. Where the panel is short, also in the wide layout with a finger, the button to export or to cancel stays in sight below the part that can be scrolled, and the settings make room for the progress.
+- "Side by side" is called "Both" there. The views are below one another if that makes the picture larger.
+- The crop buttons are one row that can be scrolled. The times of the in and out points, the length of the clip and that of the selection are left out. The export panel shows the length of the export.
+
+With a finger (`pointer: coarse`, so not on a PC with a touchscreen and a mouse):
+
+- Controls are at least 40 points high, handles can be missed by 22, and nothing that is dragged sits in the outer 28 points at the left and the right, where phones have gestures of their own.
+- Buttons for one frame back and forward stand for the arrow keys. The start screen has a large button in place of the text about dropping files.
+- Two fingers zoom and move at the same time: the box in the Edit view, the picture in the Result view. Both have to begin in the preview, because a thumb that holds the phone rests there too. The second one ends the drag of the first. Taps of a second finger do nothing while the first one is down.
+- Nothing needs the keyboard, which would cover the panel: the quality and the size of the file only have sliders, the latter from 1 to 2000 MB. A finger that moves up or down on them scrolls the panel.
+
+What phones need from the page:
+
+- eframe takes the first finger for a mouse. `engine.ts` keeps the pointer events of other fingers from it, or a drag would jump there, and `files::Fingers` drops the clicks that eframe makes of their touches. If the system takes a finger away (`touchcancel`), `engine.ts` turns that into the end of a touch that has moved away, or the drag would go on with the next one.
+- Safari opens the file dialog only in the `touchend` after egui's click, so `chooseFile` waits for it. The field for it is in the page, because Safari can forget one that is not.
+- The first tap turns on the sound, in Safari perhaps after each opened clip again. `navigator.audioSession` keeps the ringer switch of an iPhone from muting it.
+- The screen stays on during an export (`navigator.wakeLock`), and a line asks to keep the page open. Phones stop a page that is hidden, and may close it without a question. When it goes on, waiting begins to count again: `patience.ts` counts only seconds in which the page runs.
+- Encoders of some Android phones cut the picture to a multiple of 16 without an error. The test encode compares the size and refuses such an encoder.
+
 ### Saving
 
 An export goes to the browser's private storage and then arrives as a normal download. The stored copy is deleted when the next export starts or the app starts again, and mostly already when the tab is closed. A Web Lock per file keeps a second tab from deleting a running export.
@@ -382,7 +420,7 @@ An export goes to the browser's private storage and then arrives as a normal dow
 - No file name in the private storage is used twice, and a file stays for at least 10 s after its download began. Chrome copies the file, and shows a copy that was cut off as complete.
 - All Pages sites of one owner share private storage, caches and locks. So every name starts with ClipCrop's own prefix, and the app deletes nothing without it. But another site of the same owner can read an export for as long as it is stored, and change what is stored for offline use. The first is why closing the tab deletes the export. That is not certain: it fails if the whole browser is closed, or within 10 s after the download began, and in Firefox it failed in up to half of the tests, because the page ends too early. Only a domain of its own prevents both.
 - A large export needs its space twice, once in the private storage and once as the download. Firefox limits that storage to about 10 GB, and a private window has little or none. Browsers do not tell how much room there is, and Chrome's `estimate()` makes a number up. So the worker makes the file twice as large as it will be, for a moment, and the app warns if that fails: at the start if there is a target size, otherwise after 5 % and each time that doubles.
-- The browser asks before it closes the page during an export. The page's title shows the progress, which also keeps browsers from unloading the page in the background.
+- The browser asks before it closes the page during an export. The page's title shows the progress, which also keeps browsers on a PC from unloading the page in the background.
 
 Never use `showSaveFilePicker`, the browser's "Save as". It empties an existing file the moment it is picked, so choosing the source clip by mistake would destroy it.
 
@@ -405,7 +443,7 @@ The rules are those of the desktop player in section 2. What is different in a b
 
 - **Pictures.** `media.worker.ts` decodes. The page asks for at most 6 pictures at a time and shows the last one that is due. Those for the next round of a loop are prepared 3 s before it begins. If they are not ready then, picture and sound wait together, so very short loops of clips that are slow to decode have a small break.
 - **Sound.** The worker decodes it second by second and puts every packet where its time in the file says, because browsers count samples and do not notice gaps. Times that jump by up to 30 ms count as rounded, as in recordings of a browser. The page plays pieces of 0.25 s, prepared 1 s ahead. What is heard is the clock for the pictures.
-- **No sound device, or a late one.** After 0.5 s the pictures go on with the page's clock, and the sound joins them later without a break. Browsers allow no sound before the first click or key.
+- **No sound device, or a late one.** After 0.5 s the pictures go on with the page's clock, and the sound joins them later without a break. Browsers allow no sound before the first click, tap or key.
 - **Trouble with a decoder.** If the graphics card fails, the software decoder takes over at the same picture. Without one, as for HEVC, the graphics card gets a second try. Damaged parts are left out up to the next keyframe, and then the graphics card goes on. None of this needs the user.
 - **Odd clips.** Rotated, mirrored, cropped, transparent and HDR clips, those with oblong pixels, and pictures of another size than the first one are drawn into a canvas first. All others go to the graphics card as they are. Mediabunny does not report the crop and the exact pixel shape of a file, or sound in a transport stream that it does not know, so `container.ts` reads them.
 - **A hidden page** pauses.
@@ -476,3 +514,4 @@ Finish and commit each before starting the next.
 - **W4, WebM, MKV, GIF and target size.** *Done when* every offered pair is checked with ffprobe, GIFs pass the desktop's tests for similarity and frame times, a target size is met or the user is told, and the owner has repeated the export tests.
 - **W5, Firefox, and Safari as far as possible.** H.264 export needs Firefox 164, which fixes two bugs, and older versions are asked to update. *Done when* the tests of W2 to W4 pass in Firefox, apart from the limits above, on the owner's PC where the cloud's Firefox lacks codecs. Safari is labelled untested.
 - **W6, install and publish.** Also a page with the licences and links to the sources of everything the site serves, and a part about the web version in the README. *Done when* both exist, the app starts and exports offline from a subfolder, a new version replaces the old one after one restart and never during an export, no request leaves the site, and the owner has opened a clip from Explorer.
+- **W7, phones and tablets.** *Done when* a clip can be opened, cropped, trimmed and exported with fingers in the size of a phone, upright and on its side, in Chromium's touch emulation; the wide layout is unchanged; and the owner has done the same on an Android phone and an iPhone, with sound and with an export that takes longer than the screen stays on.
