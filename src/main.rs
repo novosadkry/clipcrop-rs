@@ -411,10 +411,7 @@ impl App {
                 ui.add_enabled_ui(!is_exporting, |ui| clip.crop_controls(ui));
                 let hwdec = self.player.controls.playback().hwdec;
                 if !hwdec.is_empty() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let name = if hwdec == "no" { "software" } else { &hwdec };
-                        ui.weak(format!("Decoder: {name}"));
-                    });
+                    decoder_label(ui, &hwdec);
                 }
             }
         });
@@ -1209,9 +1206,50 @@ fn clock(seconds: f64) -> String {
     }
 }
 
+/// Shows the decoder at the right end of the row, if there is room. Returns whether it did.
+fn decoder_label(ui: &mut Ui, hwdec: &str) -> bool {
+    let name = if hwdec == "no" { "software" } else { hwdec };
+    let text = egui::WidgetText::from(RichText::new(format!("Decoder: {name}")).weak());
+    let text = text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let has_room = text.size().x <= ui.available_width();
+    if has_room {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(text);
+        });
+    }
+    has_room
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_decoder_label_covers_nothing() {
+        for (room, expected) in [(300.0, true), (40.0, false), (0.0, false)] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 100.0))),
+                ..Default::default()
+            };
+            let mut output = egui::Context::default().run_ui(input, |ui| {
+                ui.horizontal(|ui| {
+                    let used = ui.available_width() - room - ui.spacing().item_spacing.x;
+                    ui.allocate_space(vec2(used, 10.0));
+                    let left = ui.cursor().left();
+                    assert_eq!(decoder_label(ui, "nvdec"), expected, "{room}");
+                    let right = ui.max_rect().right();
+                    assert!(ui.min_rect().right() <= right.max(left), "{room}");
+                });
+            });
+            // Nothing draws them, and egui insists that somebody does.
+            output.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn clock_shows_hours_only_when_needed() {
