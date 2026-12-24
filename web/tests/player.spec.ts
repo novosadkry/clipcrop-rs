@@ -335,9 +335,11 @@ test('keeps time in files that start late', async ({ page }) => {
   // The sound starts 1 s before the first picture, and plays.
   const late = await open(page, clip('late.mp4'));
   expect(late.firstFrame).toBeCloseTo(1, 2);
+  // Firefox can need half a second to start it.
+  await page.waitForFunction(() => clipcropEngine.position() > 0);
   await page.waitForTimeout(400);
   const position = await page.evaluate(() => clipcropEngine.position());
-  expect(position).toBeGreaterThan(0.1);
+  expect(position).toBeGreaterThan(0.2);
   expect(position).toBeLessThan(0.9);
   await pauseAt(page, 0);
   await expectPicture(page, 0, 1);

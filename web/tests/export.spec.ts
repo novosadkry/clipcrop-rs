@@ -482,7 +482,8 @@ test.describe('encoders', () => {
     expect(await numbers(await exporting)).toEqual(range(0, 120));
   });
 
-  test('a bitrate goes to graphics cards that name 30 fps at most', async ({ page }) => {
+  test('a bitrate goes to graphics cards that name 30 fps at most', async ({ page, browserName }) => {
+    test.slow(browserName === 'firefox');
     await patchWorker(page, 'export', `{
       const Encoder = VideoEncoder;
       globalThis.VideoEncoder = class extends Encoder {

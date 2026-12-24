@@ -160,9 +160,26 @@ test('opens the first video of several files', async ({ page }) => {
 });
 
 test('opens only the newest of two files', async ({ page }) => {
+  // Reading the first one takes until the second one is open, however fast the PC is.
+  const first = await page.evaluateHandle(() => {
+    const { probe } = clipcropEngine;
+    const first = { isWaiting: false, goOn: () => {} };
+    clipcropEngine.probe = async (path) => {
+      clipcropEngine.probe = probe;
+      await new Promise<void>((resolve) => {
+        first.goOn = resolve;
+        first.isWaiting = true;
+      });
+      return probe.call(clipcropEngine, path);
+    };
+    return first;
+  });
   await drop(page, clip('slow.mp4'));
+  // Two drops within one frame are the same as one drop of two files.
+  await page.waitForFunction((first) => first.isWaiting, first);
   await drop(page, clip('two.mp4'));
   await expect(page).toHaveTitle('two.mp4 - ClipCrop');
+  await first.evaluate((first) => first.goOn());
   await page.waitForFunction(() => spy.infos.length === 2);
   await page.waitForTimeout(300);
   await expect(page).toHaveTitle('two.mp4 - ClipCrop');
