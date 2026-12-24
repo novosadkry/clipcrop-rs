@@ -71,6 +71,25 @@ An export arrives as a normal download. It needs its size twice on your disk: th
 
 Automatic tests check it in Chromium and in a preview of Firefox 164, without a graphics card. How it runs on real PCs still has to be confirmed.
 
+### Host it yourself
+
+The web version is only a folder of files, so any web server can host it. The [Dockerfile](Dockerfile) builds it and serves it with [Caddy](https://caddyserver.com):
+
+```bash
+docker build -t clipcrop .
+```
+
+On a server with a domain and open ports 80 and 443, Caddy gets the certificate for HTTPS itself:
+
+```bash
+docker run -d --restart unless-stopped -p 80:80 -p 443:443 -e DOMAIN=clips.example.com -v caddy_data:/data clipcrop
+```
+
+Behind a proxy that does HTTPS, as in Coolify, Dokploy or Railway, leave out `DOMAIN` and use port 80. To try it on your own PC, use `docker run --rm -p 8080:80 clipcrop` and open http://localhost:8080.
+
+- **It needs HTTPS**, except on `localhost`. Browsers block video decoding, private storage and offline use without it.
+- **Nothing may change the files on their way**, for example to shrink pages or insert scripts. The app checks them and would no longer work offline or get new versions.
+
 ## Build it
 
 You need [Rust](https://rustup.rs) 1.95 or newer and, on Windows, the Visual Studio C++ build tools. In PowerShell:

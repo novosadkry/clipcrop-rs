@@ -1,0 +1,12 @@
+# Without DOMAIN it listens on port 80, for a proxy in front of it that does HTTPS.
+{$DOMAIN::80} {
+	root /srv
+	encode
+	file_server
+
+	# These names change with their content.
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+	@others not path /assets/*
+	header @others Cache-Control no-cache
+}

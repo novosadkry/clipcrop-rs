@@ -335,7 +335,7 @@ Marked `#[ignore]` and run on the owner's PC with `cargo test -- --ignored`. The
 
 ## 8. Web version
 
-The same interface, compiled to WebAssembly, for clips that do not need the desktop app. No install and no upload: a video never leaves the PC. GitHub Pages hosts it.
+The same interface, compiled to WebAssembly, for clips that do not need the desktop app. No install and no upload: a video never leaves the PC. GitHub Pages hosts it. For other servers there is a `Dockerfile`, which builds the site and serves it with Caddy.
 
 ### What it does
 
@@ -442,7 +442,7 @@ Dependencies:
 
 - npm, exact versions: `mediabunny` 1.66.8 and `@mediabunny/aac-encoder` 1.66.8 (MPL-2.0; the second contains LGPL code from FFmpeg, for browsers without an AAC encoder), `gifenc` 1.0.3 (MIT).
 - npm, development only: `vite`, `typescript`, `@playwright/test`.
-- Rust: `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys`, `web-sys`. The tool `wasm-bindgen-cli` must have the version of `wasm-bindgen` in `Cargo.lock`, 0.2.130.
+- Rust: `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys`, `web-sys`. The tool `wasm-bindgen-cli` must have the version of `wasm-bindgen` in `Cargo.lock`, 0.2.130. The `Dockerfile` names it too.
 
 ### Milestones
 
