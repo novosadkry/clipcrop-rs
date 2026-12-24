@@ -8,10 +8,10 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 
 - M1: implemented. The owner still has to confirm playback on their PC.
 - M2: done.
-- M3: implemented. The owner still has to run the GPU tests and check the export speed.
+- M3: implemented. The GPU tests pass on the owner's PC (commit 88d683a). The owner still has to check the export speed.
 - M4: implemented. The owner still has to try the zip on a PC without FFmpeg and mpv.
 - W0: skipped by the owner. The speed in browsers was never measured on a real PC.
-- W1: implemented. The owner still has to check playback and run the GPU tests on their PC. Neither was done before the split, so if one fails, compare with commit d06c9fd.
+- W1: implemented. The GPU tests and the window test pass on the owner's PC (commit 88d683a). The owner still has to check playback. That was not done before the split, so if it fails, compare with commit d06c9fd.
 - W2: implemented. The owner still has to check smooth playback with sound, and opening by dialog, drop and Ctrl+V, in Chrome or Edge on their PC. Also one interlaced and one HDR clip.
 - W3: implemented. The owner still has to run `npm run test:owner` on their PC, compare size and look of an export with the desktop app, and try an export above 4 GB.
 - W4: implemented. The owner still has to run `npm run test:owner` again, and look at a GIF of a real clip in a browser, a chat program and the Windows photo app.
