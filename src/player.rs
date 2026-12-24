@@ -589,11 +589,17 @@ fn send_requests(
         if let Request::Seek(..) | Request::Loop(..) = request {
             queue.extend(inbox.try_iter());
         }
+        let is_replaced = is_replaced(&request, &queue);
         if let Request::Seek(..) = request {
             let mut playback = lock(playback);
             playback.waiting = playback.waiting.saturating_sub(1);
+            if !is_replaced {
+                // Under the same lock. Otherwise the last seek can end in between, and is
+                // taken for the end of this one.
+                playback.progress = Progress::Sent;
+            }
         }
-        if is_replaced(&request, &queue) {
+        if is_replaced {
             continue;
         }
         let mut is_load = false;
@@ -632,7 +638,6 @@ fn send_requests(
                 }
                 is_clipped = looping;
                 sent = Instant::now();
-                lock(playback).progress = Progress::Sent;
                 match precision {
                     Seek::Keyframe => {
                         let target = format!("{:.6}", seconds + clip.offset);
