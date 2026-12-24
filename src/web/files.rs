@@ -106,12 +106,12 @@ pub fn start_probe(number: u64, path: PathBuf, mailbox: &Mailbox) {
     });
 }
 
-/// Opens pasted files. The browser hands them out with an event of its own, and other
-/// keys such as Ctrl+C reach egui through eframe.
+/// Opens files that were pasted or come from Explorer. The browser hands them out with
+/// events of its own, and other keys such as Ctrl+C reach egui through eframe.
 pub fn clipboard_shortcuts(context: &egui::Context, mailbox: &Mailbox) {
-    let pasted = Engine::take_pasted();
-    if !pasted.is_empty() {
-        let paths = pasted.into_iter().map(PathBuf::from).collect();
+    let given = Engine::take_given();
+    if !given.is_empty() {
+        let paths = given.into_iter().map(PathBuf::from).collect();
         mailbox.send(Message::Pasted(Ok(paths)));
         return;
     }

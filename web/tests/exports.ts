@@ -12,8 +12,8 @@ const run = promisify(execFile);
 const LARGE = { maxBuffer: 1 << 28 };
 
 /** Opens the app with a clip that does not play, because a test exports it. */
-export async function load(page: Page, path: string): Promise<void> {
-  await start(page);
+export async function load(page: Page, path: string, address = '/'): Promise<void> {
+  await start(page, address);
   await drop(page, path);
   await page.waitForFunction(() => spy.errors.length > 0 || spy.isLoaded);
   await page.evaluate(() => globalThis.clipcropEngine.setPaused(true));

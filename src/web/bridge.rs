@@ -23,9 +23,9 @@ extern "C" {
     /// Shows a file dialog. Returns a path, or nothing if it was closed.
     #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, js_name = chooseFile)]
     pub async fn choose_file() -> JsValue;
-    /// The paths of the files that were pasted since the last call.
-    #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, js_name = takePasted)]
-    pub fn take_pasted() -> Vec<String>;
+    /// The paths of the files that were pasted or opened from Explorer since the last call.
+    #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, js_name = takeGiven)]
+    pub fn take_given() -> Vec<String>;
     /// Returns the `Info` in `web/src/messages.ts` as JSON, or an error.
     #[wasm_bindgen(static_method_of = Engine, js_class = clipcropEngine, catch)]
     pub async fn probe(path: &str) -> Result<JsValue, JsValue>;

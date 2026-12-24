@@ -1,0 +1,25 @@
+{
+  "name": "ClipCrop",
+  "short_name": "ClipCrop",
+  "description": "Crops, zooms and trims video clips.",
+  "lang": "en",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1b1b1b",
+  "theme_color": "#1b1b1b",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }],
+  "launch_handler": { "client_mode": "navigate-new" },
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "video/mp4": [".mp4", ".m4v"],
+        "video/quicktime": [".mov"],
+        "video/x-matroska": [".mkv"],
+        "video/webm": [".webm"],
+        "video/mp2t": [".ts", ".mts", ".m2ts"]
+      }
+    }
+  ]
+}

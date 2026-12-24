@@ -1,6 +1,6 @@
 # ClipCrop specification
 
-ClipCrop is a Windows desktop app for cropping, zooming and trimming one video clip, with a live preview and fast NVIDIA export. A smaller web version for everyday clips is in work, see section 8. Everything before that section is about the desktop app.
+ClipCrop is a Windows desktop app for cropping, zooming and trimming one video clip, with a live preview and fast NVIDIA export. A smaller web version for everyday clips is described in section 8. Everything before that section is about the desktop app.
 
 Facts marked **measured** were run on 2026-12-22 on an RTX 5070 Ti (driver 621.40) with FFmpeg n9.1-55. Facts marked **unverified** need checking by whoever implements them.
 
@@ -428,6 +428,15 @@ Limits of the export:
 - Firefox does not convert the colours of HDR clips, so they are too pale in the preview and in exports. The app says so.
 - The colours are always BT.709, also if the clip has others.
 - `npm run test:owner` tests exports in the installed Chrome and Edge, and `npm run test:firefox` runs all tests in the installed Firefox.
+
+### Installation, offline use and new versions
+
+- `sw.ts` is a service worker. It stores every file of the site when the app was started once, and answers from there from then on. So nothing is loaded from the network later, and an open page never misses a file that a new version has replaced.
+- `offline.mjs` writes the list of files with a hash of each into it, as the last step of the build. If a file does not fit, the new version is not kept. While GitHub publishes, old and new files can be mixed.
+- A new version is loaded in the background. A bar above the app offers a restart. It takes over then, or when all pages of the app were closed, but not during an export or while another tab is open. The bar also comes if the old version cannot start, or nobody would get the version that repairs it.
+- The caches begin with `clipcrop-`, and the app deletes no others.
+- Installed in Chrome or Edge, the app is offered under "Open with" in Explorer for MP4, M4V, MOV, MKV, WebM, TS, MTS and M2TS. Each file gets its own window.
+- `licenses.html` has the licenses and the sources of everything that the site serves. The start screen links to it. The build fails if a library has no license.
 
 Dependencies:
 

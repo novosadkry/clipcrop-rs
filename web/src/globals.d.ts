@@ -14,3 +14,24 @@ interface FileSystemSyncAccessHandle {
 interface VideoFrameBufferInit {
   transfer?: ArrayBuffer[];
 }
+
+interface ServiceWorkerEvent extends MessageEvent {
+  readonly request: Request;
+  respondWith(response: Promise<Response>): void;
+  waitUntil(work: Promise<void>): void;
+}
+
+interface ServiceWorkerScope {
+  readonly registration: ServiceWorkerRegistration;
+  readonly clients: {
+    claim(): Promise<void>;
+    matchAll(options: { includeUncontrolled: boolean }): Promise<{ url: string }[]>;
+  };
+  skipWaiting(): Promise<void>;
+  addEventListener(type: string, listener: (event: ServiceWorkerEvent) => void): void;
+}
+
+/** Files that were opened with the installed app. Only Chromium has it. */
+interface Window {
+  launchQueue?: { setConsumer(consumer: (params: { files: FileSystemFileHandle[] }) => void): void };
+}

@@ -13,6 +13,8 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:4173',
     viewport: { width: 1000, height: 700 },
+    // It would hide the requests that tests change. `offline.spec.ts` tests it.
+    serviceWorkers: 'block',
     // Otherwise the page may not play sound before the first click, as in a real browser.
     launchOptions: { args: ['--autoplay-policy=no-user-gesture-required'] },
   },

@@ -102,9 +102,14 @@ function installSpy(digits: number): void {
   };
 }
 
-export async function start(page: Page): Promise<void> {
+export async function start(page: Page, address = '/'): Promise<void> {
   await page.addInitScript(installSpy, DIGITS);
-  await page.goto('/');
+  await page.goto(address);
+  await watchEngine(page);
+}
+
+/** Waits for the app and looks over the shoulder of its engine. After a reload too. */
+export async function watchEngine(page: Page): Promise<void> {
   await page.waitForFunction(() => globalThis.clipcropEngine?.hasScreen());
   await page.evaluate(() => {
     const engine = globalThis.clipcropEngine;

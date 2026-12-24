@@ -4,6 +4,8 @@
 
 A Windows app that crops, zooms and trims one video clip. You see the result live while you edit, and NVIDIA cards can speed up the export.
 
+For everyday clips there is also a [web version](https://novosadkry.github.io/clipcrop-rs/), with the same interface and nothing to install.
+
 ## Status
 
 Version 0.1.0 has not been released yet. The features below are built and tested without an NVIDIA card. Playback and export on one still have to be confirmed.
@@ -45,6 +47,30 @@ You can set the quality, resolution and frame rate and leave out the sound. H.26
 
 What it does not do, and rare cases where the preview differs from the export, is listed in [SPEC.md](SPEC.md) under "Scope" and "Known limits".
 
+## Web version
+
+Open **[novosadkry.github.io/clipcrop-rs](https://novosadkry.github.io/clipcrop-rs/)**. Your videos stay on your PC: the page reads and exports them itself and uploads nothing.
+
+After the first visit it also starts without internet. In Chrome and Edge you can install it with the button in the address bar. Then Explorer offers it under "Open with".
+
+| | Chrome, Edge | Firefox | Safari |
+|---|---|---|---|
+| Edit and play | yes | yes | not tested |
+| Export MP4, MKV, WebM and GIF | yes | yes, H.264 from version 164 on | not tested |
+| HEVC videos | with a suitable graphics card | no | not tested |
+| HDR videos | shown and exported with normal colours | colours are too pale | not tested |
+| Install it, "Open with" | yes | no | no |
+
+The Windows app can do more:
+
+- It opens AVI, FLV, MPG, WMV and GIF files, and videos with AC-3 or DTS sound keep their sound.
+- It exports MOV with ProRes, and 10-bit HDR.
+- It uses NVIDIA cards to export faster.
+
+An export arrives as a normal download. It needs its size twice on your disk: the second copy is deleted when you export again or open ClipCrop the next time.
+
+Automatic tests check it in Chromium and in a preview of Firefox 164, without a graphics card. How it runs on real PCs still has to be confirmed.
+
 ## Build it
 
 You need [Rust](https://rustup.rs) 1.95 or newer and, on Windows, the Visual Studio C++ build tools. In PowerShell:
@@ -56,8 +82,10 @@ cargo run --release
 
 The first line downloads FFmpeg and libmpv into `vendor`. `scripts\package-windows.ps1` builds the zip.
 
+The web version is in `web`, and [AGENTS.md](AGENTS.md) says how to build it.
+
 Linux is only for development and tests, there is no Linux release. [AGENTS.md](AGENTS.md) lists the packages it needs, the checks to run before a commit and the rules for changes. [SPEC.md](SPEC.md) describes how everything works.
 
 ## License
 
-GPL-3.0-or-later, see [LICENSE](LICENSE). The zip also contains FFmpeg and mpv; their licenses and links to their sources are in its `licenses` folder.
+GPL-3.0-or-later, see [LICENSE](LICENSE). The zip also contains FFmpeg and mpv; their licenses and links to their sources are in its `licenses` folder. The web version links to the [same list](https://novosadkry.github.io/clipcrop-rs/licenses.html) for what it contains.

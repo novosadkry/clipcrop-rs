@@ -10,14 +10,15 @@ const TYPES = 'video/*,.mp4,.m4v,.mov,.mkv,.webm,.ts,.mts,.m2ts';
 
 export class Engine {
   readonly player: Player;
+  readonly exporter = new Exporter(() => this.#wake());
   readonly #canvas: HTMLCanvasElement;
   readonly #media: Media;
-  readonly #exporter = new Exporter(() => this.#wake());
   readonly #screen = new Screen();
   /** Files by the path that Rust knows. The folder is a number, so that it is unique. */
   readonly #files = new Map<string, File>();
   readonly #infos = new Map<string, Info>();
-  #pasted: string[] = [];
+  /** Those that were pasted or opened from Explorer. */
+  #given: string[] = [];
   /** Asks egui to draw again. */
   #wake: () => void = () => {};
 
@@ -38,10 +39,17 @@ export class Engine {
       if (files.length === 0) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      this.#pasted.push(...files.map((file) => this.addFile(file)));
-      wake();
+      this.#give(files);
     };
     document.addEventListener('paste', onPaste, { capture: true });
+    // "Open with" in Explorer, if the app is installed.
+    window.launchQueue?.setConsumer(async ({ files }) => {
+      try {
+        this.#give(await Promise.all(files.map((file) => file.getFile())));
+      } catch {
+        this.player.fail('The video cannot be read. Was it moved or deleted?');
+      }
+    });
   }
 
   start(wake: () => void): void {
@@ -54,6 +62,12 @@ export class Engine {
     const path = `${this.#files.size + 1}/${file.name}`;
     this.#files.set(path, file);
     return path;
+  }
+
+  /** Hands over files that nobody waits for. */
+  #give(files: File[]): void {
+    this.#given.push(...files.map((file) => this.addFile(file)));
+    this.#wake();
   }
 
   /** Shows the browser's file dialog. */
@@ -73,9 +87,9 @@ export class Engine {
     });
   }
 
-  /** The files that were pasted since the last call. */
-  takePasted(): string[] {
-    return this.#pasted.splice(0);
+  /** The files that were pasted or opened from Explorer since the last call. */
+  takeGiven(): string[] {
+    return this.#given.splice(0);
   }
 
   /** Reads what the interface needs to know, as JSON. Rejects with a text. */
@@ -142,7 +156,7 @@ export class Engine {
   // Exports
 
   tryEncoders(): Promise<string> {
-    return this.#exporter.tryEncoders();
+    return this.exporter.tryEncoders();
   }
 
   /** Takes an `Order` as JSON. Returns the size and a warning as JSON, or nothing if it was cancelled. */
@@ -152,19 +166,19 @@ export class Engine {
     if (!file) throw new Error('The clip is gone.');
     // Playing and drawing would take time from the export.
     this.player.setPaused(true);
-    const saved = await this.#exporter.export(wanted, file);
+    const saved = await this.exporter.export(wanted, file);
     return saved && JSON.stringify(saved);
   }
 
   exportProgress(): string {
-    return JSON.stringify(this.#exporter.progress);
+    return JSON.stringify(this.exporter.progress);
   }
 
   cancelExport(): void {
-    this.#exporter.cancel();
+    this.exporter.cancel();
   }
 
   download(name: string): void {
-    this.#exporter.download(name);
+    this.exporter.download(name);
   }
 }

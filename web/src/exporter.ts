@@ -51,6 +51,10 @@ export class Exporter {
     });
   }
 
+  get isRunning(): boolean {
+    return this.#running !== null;
+  }
+
   /** The pairs of container and codec that work, as JSON. Fails if it could not try them. */
   async tryEncoders(): Promise<string> {
     const answer = await this.#ask({ type: 'try' });

@@ -550,6 +550,16 @@ impl App {
                     FontId::proportional(18.0),
                     Color32::GRAY,
                 );
+                // The zip of the desktop app has them in a folder.
+                #[cfg(target_arch = "wasm32")]
+                ui.put(
+                    egui::Rect::from_center_size(
+                        area.center_bottom() - vec2(0.0, 20.0),
+                        vec2(area.width(), 20.0),
+                    ),
+                    egui::Hyperlink::from_label_and_url("Licenses and source", "licenses.html")
+                        .open_in_new_tab(true),
+                );
             }
         }
     }

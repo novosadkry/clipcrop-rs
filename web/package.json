@@ -6,7 +6,7 @@
   "scripts": {
     "wasm": "node build-wasm.mjs",
     "check": "tsc --noEmit",
-    "build": "npm run wasm && npm run check && vite build && node licenses.mjs",
+    "build": "npm run wasm && npm run check && vite build && node licenses.mjs && node offline.mjs",
     "dev": "npm run wasm -- --dev && vite",
     "test": "playwright test --trace off",
     "test:owner": "playwright test --trace off --config playwright.owner.config.ts",

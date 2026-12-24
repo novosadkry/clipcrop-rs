@@ -31,18 +31,27 @@ Copy-Item "$vendor\LICENSE-FFmpeg.txt", "$vendor\LICENSE-mpv.txt", "$vendor\SOUR
 # The Rust libraries inside clipcrop.exe. Many share the same text, so each text
 # is written once with the names of its libraries.
 $owners = [ordered]@{}
-foreach ($match in [regex]::Matches($crates, '"manifest_path":"((?:[^"\\]|\\.)+)"')) {
-    $crate = Split-Path ($match.Groups[1].Value -replace '\\\\', '\')
+$folders = [regex]::Matches($crates, '"manifest_path":"((?:[^"\\]|\\.)+)"') |
+    ForEach-Object { Split-Path ($_.Groups[1].Value -replace '\\\\', '\') }
+$apache = Get-Item "$($folders | Where-Object { (Split-Path -Leaf $_) -match '^serde-\d' } | Select-Object -First 1)\LICENSE-APACHE"
+foreach ($crate in $folders) {
     if ($crate -eq $root) { continue }
-    $files = @(Get-ChildItem -File $crate | Where-Object Name -Match '^(licen[sc]e|copying|copyright|notice|unlicense)') +
-        # egui's fonts have licenses of their own.
-        @(Get-ChildItem -File "$crate\fonts\*.txt" -ErrorAction SilentlyContinue)
+    $files = @(Get-ChildItem -File $crate | Where-Object Name -Match '^(licen[sc]e|copying|copyright|notice|unlicense)')
+    if ($files.Count -eq 0) {
+        $license = (Select-String -Pattern '^license = "(.+)"' "$crate\Cargo.toml").Matches[0].Groups[1].Value
+        # The Boost license asks for no text beside a compiled program.
+        if ($license -eq 'BSL-1.0') { continue }
+        # egui and some others forgot the text, but let everybody choose this license.
+        if ($license -notmatch 'Apache-2\.0') { throw "Found no license of $crate." }
+        $files = @($apache)
+    }
+    # egui's fonts have licenses of their own.
+    $files += @(Get-ChildItem -File "$crate\fonts\*.txt" -ErrorAction SilentlyContinue)
     foreach ($file in $files) {
         $text = (Get-Content -Raw -Encoding UTF8 $file.FullName).Trim() -replace "`r`n", "`n"
         $owners[$text] = @($owners[$text]) + (Split-Path -Leaf $crate) | Where-Object { $_ } | Select-Object -Unique
     }
 }
-if ($owners.Count -eq 0) { throw 'Found no licenses of Rust libraries.' }
 $owners.GetEnumerator() | ForEach-Object {
     "$('=' * 80)`n$($_.Value -join ', ')`n$('=' * 80)`n`n$($_.Key)`n"
 } | Set-Content -Encoding UTF8 "$folder\licenses\LICENSES-Rust.txt"

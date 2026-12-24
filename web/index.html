@@ -14,10 +14,32 @@
         color: #ccc;
         font: 16px system-ui, sans-serif;
       }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
       #clipcrop {
         display: block;
         width: 100%;
-        height: 100%;
+        flex: 1;
+        min-height: 0;
+      }
+      #update {
+        /* Above the message of a failed start. */
+        position: relative;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        padding: 0.4rem 1rem;
+        background: #2b3a4a;
+        font-size: 14px;
+      }
+      #update[hidden] {
+        display: none;
+      }
+      #update button {
+        font: inherit;
       }
       #message {
         position: absolute;
@@ -36,9 +58,17 @@
         pointer-events: auto;
       }
     </style>
-    <link rel="license" href="licenses.txt" />
+    <meta name="description" content="Crops, zooms and trims video clips in the browser." />
+    <meta name="theme-color" content="#1b1b1b" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="license" href="licenses.html" />
   </head>
   <body>
+    <div id="update" role="status" hidden>
+      <span>There is a new version of ClipCrop.</span>
+      <button>Restart</button>
+    </div>
     <canvas id="clipcrop"></canvas>
     <div id="message" role="status">Loading…</div>
     <noscript>ClipCrop needs JavaScript.</noscript>

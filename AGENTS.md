@@ -1,6 +1,6 @@
 # ClipCrop: instructions for agents
 
-ClipCrop is a Rust desktop app for cropping, zooming and trimming a video clip, with a libmpv preview and FFmpeg/NVENC export. A web version with the same interface is in work, see section 8 of the spec.
+ClipCrop is a Rust desktop app for cropping, zooming and trimming a video clip, with a libmpv preview and FFmpeg/NVENC export. A web version with the same interface is in `web`, see section 8 of the spec.
 
 Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture, exact FFmpeg commands and milestones. If code and spec disagree, ask or fix the spec in the same commit.
 
@@ -13,10 +13,10 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 - W0: skipped by the owner. The speed in browsers was never measured on a real PC.
 - W1: implemented. The owner still has to check playback and run the GPU tests on their PC. Neither was done before the split, so if one fails, compare with commit d06c9fd.
 - W2: implemented. The owner still has to check smooth playback with sound, and opening by dialog, drop and Ctrl+V, in Chrome or Edge on their PC. Also one interlaced and one HDR clip.
-
 - W3: implemented. The owner still has to run `npm run test:owner` on their PC, compare size and look of an export with the desktop app, and try an export above 4 GB.
 - W4: implemented. The owner still has to run `npm run test:owner` again, and look at a GIF of a real clip in a browser, a chat program and the Windows photo app.
 - W5: implemented. The tests pass in the nightly build of Firefox 164 in the cloud. The owner still has to check playback with sound, pasting a file and an export in Firefox on their PC. Safari is untested.
+- W6: implemented. The owner still has to install the app from Chrome or Edge, open a clip from Explorer with it, and start it without a network.
 
 Update this section when a milestone is done.
 
@@ -87,7 +87,7 @@ Cloud machines probably have no NVIDIA GPU and run Linux. You cannot confirm the
 - Playback, drag and drop, or Ctrl+V on Windows
 - The web version's speed, sound, hardware codecs or installation in a real browser
 
-Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1, M3, W1, W2, W3 and W4 are not done until the owner confirms them.
+Never report these as working. In your summary, list what the owner must check on their PC and give the exact command or steps. M1, M3 and W1 to W6 are not done until the owner confirms them.
 
 ## Rules
 
