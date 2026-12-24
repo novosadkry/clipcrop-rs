@@ -297,6 +297,9 @@ Target: at least 5x for H.264 on the full GPU path on this PC.
 
 - License: GPL-3.0-or-later, so GPL builds of FFmpeg and mpv can be bundled.
 - A Windows x64 zip with `clipcrop.exe`, `ffmpeg.exe`, `ffprobe.exe`, `libmpv-2.dll`, the licenses, and links to the matching FFmpeg and mpv sources. `scripts/package-windows.ps1` builds it.
+- `checks.yml` checks formatting and lints, runs the tests on Linux and Windows and those of the web version, builds the zip and starts the program from it. It runs for pull requests and on `master`, and publishes nothing.
+- To release, push a tag `v` plus the version in `Cargo.toml`. `release.yml` runs the same checks, then attaches the zip to a GitHub release and publishes the web version, so both always have the same version. The zip is always called `ClipCrop-windows-x64.zip` there, because the README links to `releases/latest/download`.
+- Cargo does not check what comes out of a cache. So the job that builds the zip has none for Cargo, and the one of the web version is not used again after a change in `package-lock.json`.
 - The C runtime is linked statically, because a fresh Windows has no `vcruntime140.dll`.
 - `libmpv-2.dll` needs `vulkan-1.dll`, which graphics drivers install. Without one the app does not start, but it could not draw without a graphics driver either. **Unverified** on graphics cards too old for Vulkan.
 - FFmpeg: BtbN `win64-gpl-9.1` build. libmpv: `mpv-dev-x86_64` from `zhongfly/mpv-winbuild` or `shinchiro/mpv-winbuild-cmake`.
@@ -331,7 +334,7 @@ Finish and commit each before starting the next.
 
 ### M4: Release
 
-- A script builds the zip.
+- A script builds the zip, and a version tag releases it.
 - **Done when:** the zip runs on a Windows PC without FFmpeg or mpv installed.
 
 ## 7. GPU tests
@@ -460,7 +463,7 @@ Dependencies:
 
 - npm, exact versions: `mediabunny` 1.66.8 and `@mediabunny/aac-encoder` 1.66.8 (MPL-2.0; the second contains LGPL code from FFmpeg, for browsers without an AAC encoder), `gifenc` 1.0.3 (MIT).
 - npm, development only: `vite`, `typescript`, `@playwright/test`.
-- Rust: `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys`, `web-sys`. The tool `wasm-bindgen-cli` must have the version of `wasm-bindgen` in `Cargo.lock`, 0.2.130. The `Dockerfile` names it too.
+- Rust: `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys`, `web-sys`. The tool `wasm-bindgen-cli` must have the version of `wasm-bindgen` in `Cargo.lock`, 0.2.130. `checks.yml` and `Dockerfile` name it too.
 
 ### Milestones
 

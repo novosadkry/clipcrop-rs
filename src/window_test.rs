@@ -236,6 +236,7 @@ fn can_run() -> bool {
         .iter()
         .any(|name| std::env::var_os(name).is_some());
     if !has_display {
+        assert!(std::env::var_os("CI").is_none(), "CI must have a display");
         println!("window test: SKIPPED, no display. Run `xvfb-run -a cargo test`.");
     }
     has_display

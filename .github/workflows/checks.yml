@@ -1,0 +1,139 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  lint:
+    name: Formatting and lints
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libmpv
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv-dev
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: lint-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+
+  linux:
+    name: Linux tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libmpv, FFmpeg and a virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv-dev ffmpeg xvfb libgl1-mesa-dri libxkbcommon-x11-0
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}
+      - run: xvfb-run -a cargo test --locked
+
+  windows:
+    name: Windows app
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: vendor/downloads
+          key: vendor-${{ hashFiles('scripts/fetch-windows.ps1') }}
+      - name: Fetch FFmpeg and libmpv
+        run: ./scripts/fetch-windows.ps1
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Build the zip
+        run: ./scripts/package-windows.ps1
+      - name: Start the program from the zip, without developer tools on PATH
+        run: |
+          $folder = "$env:RUNNER_TEMP\zip test"
+          Expand-Archive (Get-Item target\package\*.zip) $folder
+          Set-Location (Get-ChildItem $folder)
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          ./ffmpeg.exe -hide_banner -version | Select-Object -First 1
+          ./ffprobe.exe -hide_banner -version | Select-Object -First 1
+          $app = Start-Process ./clipcrop.exe -PassThru
+          Start-Sleep 8
+          $app.Refresh()
+          "Title: '$($app.MainWindowTitle)', stopped: $($app.HasExited)"
+          if ($app.HasExited -or $app.MainWindowTitle -ne 'ClipCrop') { throw 'It did not start.' }
+          Stop-Process $app
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          name: windows
+          path: target/package/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  web:
+    name: Web version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: web
+    env:
+      WASM_BINDGEN: 0.2.130
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/wasm-bindgen
+            ~/.cargo/registry
+            target
+          key: web-${{ env.WASM_BINDGEN }}-${{ hashFiles('Cargo.lock', 'web/package-lock.json') }}
+      - name: Install wasm-bindgen
+        run: test -x ~/.cargo/bin/wasm-bindgen || cargo install wasm-bindgen-cli --version "$WASM_BINDGEN" --locked
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm test
+      - uses: actions/upload-pages-artifact@v5
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          path: web/dist

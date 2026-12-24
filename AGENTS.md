@@ -50,6 +50,10 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch-windows.ps1
 
 `scripts\package-windows.ps1` builds the release zip in `target\package`.
 
+`checks.yml` runs the checks above and the tests of the web version on GitHub, for pull requests and on `master`. A push to another branch without a pull request is not tested there, so run the checks yourself. Nothing is published from `master`.
+
+`release.yml` runs for a tag such as `v0.1.0`, which must match the version in `Cargo.toml`. It runs the same checks, and then publishes the Windows zip as a GitHub release and `web/dist` on https://novosadkry.github.io/clipcrop-rs/. Both become public. Never push a tag without asking the owner.
+
 The web version is in `web`. It needs Node.js, FFmpeg, `rustup target add wasm32-unknown-unknown` and `cargo install wasm-bindgen-cli --version 0.2.130 --locked`:
 
 ```

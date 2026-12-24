@@ -7,8 +7,9 @@ export default defineConfig({
   timeout: 60_000,
   // Each one decodes videos and draws without a graphics card, and needs most of a
   // processor. With too many at once, those that play in real time fail.
-  workers: 4,
+  workers: process.env.CI ? 2 : 4,
   fullyParallel: true,
+  forbidOnly: !!process.env.CI,
   reporter: [['list']],
   use: {
     baseURL: 'http://localhost:4173',
@@ -21,6 +22,6 @@ export default defineConfig({
   webServer: {
     command: 'npx vite preview --port 4173 --strictPort',
     url: 'http://localhost:4173',
-    reuseExistingServer: true,
+    reuseExistingServer: !process.env.CI,
   },
 });

@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/checks.yml
+
+  windows:
+    name: Publish the Windows app
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+      - name: Create the release
+        run: |
+          zip="ClipCrop-${TAG#v}-windows-x64.zip"
+          if [ ! -f "$zip" ]; then
+            echo "The tag $TAG does not match the version in Cargo.toml: $(ls)"
+            exit 1
+          fi
+          mv "$zip" ClipCrop-windows-x64.zip
+          gh release create "$TAG" ClipCrop-windows-x64.zip --repo "$GITHUB_REPOSITORY" --verify-tag --title "ClipCrop ${TAG#v}" --generate-notes
+
+  web:
+    name: Publish the web version
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v5

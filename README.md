@@ -6,19 +6,17 @@ A Windows app that crops, zooms and trims one video clip. You see the result liv
 
 For everyday clips there is also a [web version](https://novosadkry.github.io/clipcrop-rs/), with the same interface and nothing to install.
 
-## Status
+## Download
 
-Version 0.1.0 has not been released yet. The features below are built and tested without an NVIDIA card. Playback and export on one still have to be confirmed.
+**[Download ClipCrop for Windows](https://github.com/novosadkry/clipcrop-rs/releases/latest/download/ClipCrop-windows-x64.zip)** (about 190 MB)
 
-## Get it
-
-There is no release yet, so [build the zip](#build-it) first.
-
-Unpack it and start `clipcrop.exe`. Keep the files together: FFmpeg and mpv are in the zip, and there is nothing to install.
+Unpack the zip and start `clipcrop.exe`. There is nothing to install, but keep the files together: FFmpeg and mpv are in the zip too. Windows may warn you about an unknown publisher, because the program is not signed. Then choose "More info" and "Run anyway".
 
 You need 64-bit Windows with a graphics driver installed. Without an NVIDIA card the export uses the processor, which is slower.
 
-## Use it
+The link always leads to the newest version. All versions are under [Releases](https://github.com/novosadkry/clipcrop-rs/releases).
+
+## How to use it
 
 1. **Open a video:** drop it on the window, press Ctrl+O, or copy it in Explorer and press Ctrl+V.
 2. **Crop or zoom:** in the Edit view you drag the box and its handles. In the Result view you see only the crop: drag to move it, use the wheel to zoom. Side by side shows both. A fixed shape such as 16:9, 9:16 or 1:1 can be chosen.
@@ -91,7 +89,7 @@ Behind a proxy that does HTTPS, as in Coolify, Dokploy or Railway, leave out `DO
 - **The name of your server then only works with HTTPS.** With `DOMAIN`, Caddy tells browsers to use nothing else for that name for a year. So another service under the same name needs HTTPS too.
 - **Nothing may change the files on their way**, for example to shrink pages or insert scripts. The app checks them and would no longer work offline or get new versions.
 
-## Build it
+## Build it yourself
 
 You need [Rust](https://rustup.rs) 1.95 or newer and, on Windows, the Visual Studio C++ build tools. In PowerShell:
 
