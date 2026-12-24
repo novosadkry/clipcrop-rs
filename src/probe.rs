@@ -101,6 +101,34 @@ pub fn tool_path(name: &str) -> PathBuf {
         .unwrap_or_else(|| file.into())
 }
 
+/// The formats that FFmpeg and mpv may read. They go by the content of a file and not by
+/// its name, and some formats name other files or network addresses that they would open,
+/// such as DASH, HLS and lists for `concat`. So these must never be here.
+pub const FORMATS: &str = "mov,matroska,avi,mpegts,mpeg,mpegvideo,asf,flv,live_flv,ogg,gif,mxf,nut,\
+     ivf,dv,rm,wtv,h264,hevc,obu,yuv4mpegpipe,\
+     wav,mp3,aac,flac"; // The sound formats are here for a better message.
+
+/// The decoders that FFmpeg and mpv may use: what cameras, phones, screen recorders,
+/// editors and the web use in these formats. FFmpeg has hundreds more for old games and
+/// rare devices, and a mistake in any of them is a way in for a prepared file.
+pub const DECODERS: &str = "h264,hevc,av1,libdav1d,libaom-av1,vp8,libvpx,vp9,libvpx-vp9,\
+     mpeg1video,mpeg2video,mpegvideo,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4,h263,h263i,h263p,\
+     flv,vp6,vp6a,vp6f,theora,wmv1,wmv2,wmv3,vc1,mss2,rv10,rv20,rv30,rv40,\
+     prores,dnxhd,cfhd,hap,dvvideo,mjpeg,mjpegb,ffv1,ffvhuff,huffyuv,utvideo,lagarith,\
+     magicyuv,fraps,camtasia,tscc2,zmbv,flashsv,flashsv2,qtrle,rawvideo,v210,r210,r10k,\
+     gif,png,bmp,\
+     aac,aac_latm,mp1,mp1float,mp2,mp2float,mp3,mp3float,opus,libopus,vorbis,libvorbis,\
+     flac,alac,wavpack,ac3,eac3,dca,truehd,mlp,s302m,amrnb,amrwb,speex,libspeex,\
+     nellymoser,wmav1,wmav2,wmapro,wmalossless,cook,sipr,real_144,real_288,atrac3,\
+     gsm,gsm_ms,adpcm_ms,adpcm_ima_wav,adpcm_ima_qt,adpcm_swf,pcm_alaw,pcm_mulaw,\
+     pcm_u8,pcm_s8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,\
+     pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_bluray,pcm_dvd,\
+     ass,ssa,subrip,srt,mov_text,webvtt,text,pgssub,dvdsub,dvbsub,xsub,cc_dec,\
+     libzvbi_teletextdec"; // ffprobe refuses a clip with any track that is not here.
+
+/// Input options for a file from the user.
+pub const INPUT_OPTIONS: [&str; 4] = ["-format_whitelist", FORMATS, "-codec_whitelist", DECODERS];
+
 /// A command for one of FFmpeg's tools that opens no console window.
 pub fn tool_command(tool: &Path) -> Command {
     let mut command = Command::new(tool);
@@ -127,6 +155,13 @@ pub fn start_error(tool: &Path, error: &std::io::Error) -> String {
     }
 }
 
+/// The decoder that a line from FFmpeg names as not in [`DECODERS`].
+fn refused_decoder(line: &str) -> Option<&str> {
+    let (_, rest) = line.split_once("Codec (")?;
+    let (name, rest) = rest.split_once(')')?;
+    rest.starts_with(" not on whitelist").then_some(name)
+}
+
 /// How many packets to read at most for the last two frames.
 const MAX_END_PACKETS: usize = 3000;
 
@@ -137,13 +172,22 @@ pub fn probe(path: &Path) -> Result<ClipInfo, String> {
     let tool = tool_path("ffprobe");
     let output = tool_command(&tool)
         .args(["-v", "error", "-show_streams", "-show_format"])
-        .args(["-of", "json", "-i"])
+        .args(["-of", "json"])
+        .args(INPUT_OPTIONS)
+        .arg("-i")
         .arg(&path)
         .output()
         .map_err(|error| start_error(&tool, &error))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let reason = stderr.lines().last().unwrap_or("unknown error");
+        let refused = stderr.lines().find_map(refused_decoder);
+        let reason = if stderr.contains("Format not on whitelist") {
+            "ClipCrop does not support this format.".to_owned()
+        } else if let Some(decoder) = refused {
+            format!("ClipCrop does not support the codec {decoder}.")
+        } else {
+            stderr.lines().last().unwrap_or("unknown error").to_owned()
+        };
         return Err(format!("Could not read {name}: {reason}"));
     }
 
@@ -422,13 +466,10 @@ fn scan(tool: &Path, clip: &ClipInfo, options: &[&str]) -> Option<Frames> {
         .args(["-v", "error", "-select_streams"])
         .arg(select)
         .args(options)
-        .args([
-            "-show_entries",
-            "packet=pts_time,flags",
-            "-of",
-            "csv=p=0",
-            "-i",
-        ])
+        .args(["-show_entries", "packet=pts_time,flags"])
+        .args(["-of", "csv=p=0"])
+        .args(INPUT_OPTIONS)
+        .arg("-i")
         .arg(&clip.path)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -784,6 +825,45 @@ mod tests {
         std::fs::write(&text, "not a video").unwrap();
         assert!(probe(&text).unwrap_err().contains("Could not read"));
         assert!(probe(&dir.join("missing.mp4")).is_err());
+    }
+
+    #[test]
+    fn refuses_lists_of_other_files() {
+        let dir = scratch_dir("probe-lists");
+        let private = Clip::new(64, 64).create(&dir, "private.mp4");
+        let private = private.to_str().unwrap();
+        let dash = format!(
+            r#"<?xml version="1.0"?>
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
+                profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"
+                mediaPresentationDuration="PT2S" minBufferTime="PT1S">
+            <Period start="PT0S"><AdaptationSet contentType="video" mimeType="video/mp4">
+            <Representation id="0" mimeType="video/mp4" codecs="avc1.42c01e"
+                bandwidth="100000" width="64" height="64"><BaseURL>{private}</BaseURL>
+            </Representation></AdaptationSet></Period></MPD>"#
+        );
+        let concat = "ffconcat version 1.0\nfile private.mp4\n".to_owned();
+        let hls =
+            format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n{private}\n#EXT-X-ENDLIST\n");
+        for (name, list) in [("dash.mp4", dash), ("concat.mp4", concat), ("hls.mp4", hls)] {
+            let path = dir.join(name);
+            std::fs::write(&path, list).unwrap();
+            assert!(probe(&path).is_err(), "{name}");
+        }
+        let error = probe(&dir.join("concat.mp4")).unwrap_err();
+        assert!(error.contains("does not support this format"), "{error}");
+    }
+
+    #[test]
+    fn refuses_rare_codecs() {
+        let dir = scratch_dir("probe-codecs");
+        let video = Clip::new(64, 64).silent().output(&["-c:v", "asv1"]);
+        let sound = Clip::new(64, 64).args(&["-c:a", "adpcm_yamaha"]);
+        for (name, clip, codec) in [("v.avi", video, "asv1"), ("a.avi", sound, "adpcm_yamaha")] {
+            let error = probe(&clip.create(&dir, name)).unwrap_err();
+            let expected = format!("does not support the codec {codec}.");
+            assert!(error.ends_with(&expected), "{error}");
+        }
     }
 
     #[test]

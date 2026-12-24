@@ -107,6 +107,7 @@ Never report these as working. In your summary, list what the owner must check o
 - `scale_cuda` silently ignores the crop unless `passthrough=0` is set. See "Traps" in SPEC.md.
 - Rotated clips must not use the full GPU path. FFmpeg reports success and crops the wrong area.
 - `-ss` loses frames in `.ts`, `.m2ts`, `.mpg` and `.flv`, without an error. See trap 3 in SPEC.md.
+- Every `ffmpeg` or `ffprobe` command that reads the user's file needs `INPUT_OPTIONS`. Without them a prepared `clip.mp4` can open other files and network addresses. See "Prepared files" in SPEC.md. If a clip is refused because of its codec, add the decoder to `DECODERS`, do not remove the option.
 - Crop coordinates are display pixels, not stored pixels, and must be even.
 - eframe must use the `glow` renderer. libmpv's render API cannot draw into wgpu.
 - mpv's update callback may only request a repaint.

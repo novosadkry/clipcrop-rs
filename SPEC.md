@@ -110,6 +110,7 @@ Ask before adding others.
 - libmpv renders through its OpenGL render API into a framebuffer texture at the source's display size. egui draws that texture. Result view is the same texture with the crop as its UV rectangle, so an edit never touches the decoder.
 - mpv options: `vo=libmpv`, `hwdec=nvdec,auto-copy`, `keep-open=yes`, `config=no`, `terminal=no`. Loop with `ab-loop-a` and `ab-loop-b`.
 - More options so that the preview shows what an export contains: `sid=no`, `osd-level=0`, `autoload-files=no`, `load-scripts=no`, `ytdl=no`, `ordered-chapters=no`, and `keepaspect=no` because the texture already has the right shape. `video-timing-offset=0` stops mpv from blocking the UI thread until a frame is due.
+- `access-references=no`: see "Prepared files" below.
 - Options for one file, as `loadfile` arguments: `vid` and `aid=1`, because mpv would prefer tracks that the file marks as default, and `video-crop` for a container crop, which mpv applies by itself only in Matroska. For VP8 and VP9 with transparency also `vd=libvpx` or `vd=libvpx-vp9`, because FFmpeg's own decoders drop it, and `hwdec=no`, because mpv ignores `vd` when it decodes on the GPU. mpv 0.38 added an index argument to `loadfile`, so try that form first and then the old one.
 - `audio-fallback-to-null=yes`: without a sound device mpv turns the audio track off. From then on it ignores `vid` and `aid` for the next file if that has other tracks.
 - Black behind transparent pictures is `background=color`, or `alpha=blend` before mpv 0.38.
@@ -132,6 +133,17 @@ Ask before adding others.
 - libmpv2 7.0.1 frees the update callback before mpv stops calling it. Replace it with one that does nothing before dropping the `RenderContext`.
 - `RenderContext` borrows the `Mpv` handle. There is one player for the life of the process, so leaking the handle is fine.
 - mpv changes OpenGL state. Render before egui paints, and rebind what egui expects.
+
+### Prepared files
+
+FFmpeg and mpv go by the content of a file, not by its name. A `clip.mp4` can be a list of other files (DASH, HLS, `concat`, mpv's EDL), and both programs would open what it names as soon as the clip is opened: a private file, a server that then knows the user's address, or on Windows a network path such as `\\server\share`, which may give away the hash of the user's password. **Measured** with FFmpeg 9.1 and mpv 0.42: a DASH and an EDL list opened other local files, and mpv called a web server.
+
+- Every `ffmpeg` and `ffprobe` that reads the user's file gets `INPUT_OPTIONS` from `probe.rs` before `-i`. They hold two lists. FFmpeg checks them before it lets a format or a decoder at the file.
+- `FORMATS`, for `-format_whitelist`. Never add `dash`, `hls`, `concat`, `imf`, `image2` or `sdp`.
+- `DECODERS`, for `-codec_whitelist`: what cameras, phones, screen recorders, editors and the web use. FFmpeg 9.1 has about 550 decoders, many for old games, and an error in any of them can let a prepared file run code. libmpv decodes inside ClipCrop's own process, so there it matters most. ffprobe refuses a clip if any of its tracks needs a decoder that is not on the list, also a subtitle track, and the message names the codec. To allow one, add its name from `ffmpeg -decoders`. **Measured** with FFmpeg 9.1 and mpv 0.42: files with 70 usual codecs open.
+- mpv gets `access-references=no`. It also turns off playlists, archives and CUE files, which ClipCrop does not need.
+- mpv gets both lists too, through `demuxer-lavf-o`, `vd-lavc-o` and `ad-lavc-o`. ffprobe has refused a bad file before that, but mpv finds out the format in its own way, with its own copy of FFmpeg. `access-references=no` alone did not stop a `concat` list.
+- The lists do not help against errors in the decoders that everybody needs, such as H.264. Only newer versions of FFmpeg and libmpv do. Look for them in `scripts/fetch-windows.ps1` before every release.
 
 ### Export process
 
@@ -185,8 +197,9 @@ Full GPU:
 
 ```
 ffmpeg -y -nostdin -v error -progress pipe:1 -nostats
+  -format_whitelist FORMATS -codec_whitelist DECODERS
   -hwaccel cuda -hwaccel_output_format cuda -ss IN -i SRC
-  -map 0:v:0 -map 0:a:0? -map_chapters -1
+  -map 0:v:0 -map 0:a:0? -map_chapters -1 -map_metadata -1
   -vf "trim=end=LENGTH,EVEN,crop=W:H:X:Y,scale_cuda=OW:OH:interp_algo=bicubic:passthrough=0:format=yuv420p,setsar=1"
   -fps_mode vfr -enc_time_base TICK
   -bsf:v "setts=pts=PTS:dts=LAST_DTS:duration=DURATION_TO_END"
@@ -202,6 +215,7 @@ ffmpeg -y -nostdin -v error -progress pipe:1 -nostats
 - `setts`: the last frame ends with the selection, also if it lasted longer in the source. In MKV and WebM `LAST_DTS` is `DTS` and `DURATION_TO_END` is `min(DURATION\,LENGTH/TB-PTS)`, called `OWN` below. Without `pts=PTS` the filter would replace the display times.
 - `setts` for MP4 and MOV: these add up durations in the order of the file, where the last packet may be a B-frame that is shown earlier. **Measured**: 0.5 s left of 1.5 s. So the last packet gets the time that is left: `LATE` is `max(DTS\,PTS-STARTPTS+STARTDTS)`, `LAST_DTS` is `if(eq(NEXT_PTS\,NOPTS)\,LATE\,DTS)`, and `DURATION_TO_END` is `0*st(0\,max(ld(0)\,min(PTS+DURATION\,LENGTH/TB)))+if(eq(NEXT_PTS\,NOPTS)\,max(OWN\,ld(0)-STARTPTS+STARTDTS-LATE)\,OWN)`. `LATE` matters when there is a pause near the start or the end of the selection. **Measured** without it: 4.4 s instead of 5.8 s, and a file header that says 7.0 s instead of 5.05 s, which a browser follows.
 - `-map_chapters -1`: chapters of the source would not fit the selection.
+- `-map_metadata -1`: the tags of a phone's video can say where it was filmed and with what. Nobody expects them in a clip that is cropped to be shared. The web version leaves them out too.
 - Non-square pixels: scale to square pixels before the crop, then `setsar=1`.
 - `setsar=1` after the scaler: when even rounding changes the aspect ratio, scalers make the pixels slightly oblong.
 - `-fps_mode vfr`: older versions repeat frames to fill gaps in an MP4.

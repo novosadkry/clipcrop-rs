@@ -25,6 +25,7 @@ use libmpv2::{
 
 use super::{
     clip::{ClipInfo, Seeking},
+    probe::{DECODERS, FORMATS},
     selection::{Seek, tolerance},
 };
 
@@ -46,6 +47,9 @@ const OPTIONS: &[(&str, &str)] = &[
     ("load-scripts", "no"),
     ("ytdl", "no"),
     ("ordered-chapters", "no"),
+    // Whatever its name, a file can be a list of other files or network addresses, and
+    // mpv would open them.
+    ("access-references", "no"),
     // Without a sound device mpv would turn the audio track off, and then ignore
     // the tracks chosen for the next file if it has others.
     ("audio-fallback-to-null", "yes"),
@@ -209,7 +213,14 @@ impl Controls {
         let mpv = Mpv::with_initializer(|init| {
             options
                 .iter()
-                .try_for_each(|(name, value)| init.set_option(name, *value))
+                .try_for_each(|(name, value)| init.set_option(name, *value))?;
+            // The same limits as for ffprobe, which has read the clip before. mpv looks at
+            // a file in its own way, with its own copy of FFmpeg.
+            let decoders = format!("codec_whitelist=[{DECODERS}]");
+            let formats = format!("format_whitelist=[{FORMATS}],{decoders}");
+            init.set_option("demuxer-lavf-o", formats.as_str())?;
+            init.set_option("vd-lavc-o", decoders.as_str())?;
+            init.set_option("ad-lavc-o", decoders.as_str())
         })
         .map_err(|error| format!("Could not start mpv: {error}"))?;
         // Black behind transparent pictures, as in an export. mpv 0.38 renamed the
@@ -1524,6 +1535,56 @@ mod tests {
             let track = |name| mpv.get_property::<String>(name).unwrap();
             assert_eq!((track("vid").as_str(), track("aid").as_str()), ("1", "1"));
         }
+    }
+
+    #[test]
+    fn opens_no_other_file_that_a_clip_names() {
+        let dir = scratch_dir("player-references");
+        let private = Clip::new(128, 64).create(&dir, "private.mp4");
+        let decoy = Clip::new(64, 64).create(&dir, "decoy.ts");
+        let decoy = std::fs::read(decoy).unwrap();
+        // For mpv a list with one entry. FFmpeg only sees the clip in the entry's title.
+        let private = private.to_str().unwrap();
+        let mut list = format!(
+            "# mpv EDL v0\n%{}%{private},0,2,title=%{}%",
+            private.len(),
+            decoy.len()
+        )
+        .into_bytes();
+        list.extend([&decoy[..], b"\n"].concat());
+        let path = dir.join("clip.mp4");
+        std::fs::write(&path, list).unwrap();
+
+        let (controls, mpv) = Controls::start(&test_options(), || ()).unwrap();
+        controls.load(&probe(&path).unwrap()).unwrap();
+        wait(&controls, "it plays", |playback| playback.position > 0.1);
+        assert_eq!(mpv.get_property::<i64>("width").unwrap(), 64);
+    }
+
+    /// ffprobe refuses such files before mpv sees them. This is the second lock.
+    #[test]
+    fn has_its_own_limits() {
+        let dir = scratch_dir("player-limits");
+        Clip::new(64, 64).create(&dir, "private.mp4");
+        let list = dir.join("list.mp4");
+        std::fs::write(&list, "ffconcat version 1.0\nfile private.mp4\n").unwrap();
+        let rare = Clip::new(64, 64).silent().output(&["-c:v", "asv1"]);
+        let rare = rare.create(&dir, "rare.avi");
+        let good = Clip::new(64, 64).create(&dir, "good.mp4");
+
+        let (controls, mpv) = Controls::start(&test_options(), || ()).unwrap();
+        for path in [list, rare] {
+            let mut clip = clip_info(64, 64);
+            clip.path = path;
+            controls.load(&clip).unwrap();
+            wait(&controls, "mpv refuses it", |playback| {
+                playback.error.is_some()
+            });
+            controls.take_error();
+            assert!(mpv.get_property::<i64>("dwidth").is_err());
+        }
+        controls.load(&probe(&good).unwrap()).unwrap();
+        wait(&controls, "it plays", |playback| playback.position > 0.1);
     }
 
     #[test]

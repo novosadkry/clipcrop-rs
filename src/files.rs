@@ -243,6 +243,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_offered_kind_of_file_opens() {
+        let dir = testing::scratch_dir("extensions");
+        for extension in VIDEO_EXTENSIONS {
+            // 3GP has no sound at the rate of the tone.
+            let clip = testing::Clip::new(352, 288).silent().seconds(0.5);
+            let clip = clip.output(&["-r", "25"]);
+            let path = clip.create(&dir, &format!("clip.{extension}"));
+            let clip = super::super::probe::probe(&path).unwrap();
+            assert_eq!((clip.width, clip.height), (352, 288), "{extension}");
+        }
+    }
+
+    #[test]
     fn exports_get_the_extension_of_their_container() {
         let dir = testing::scratch_dir("extension");
         let check = |name: &str, expected: &str| {

@@ -14,7 +14,7 @@ use super::{
     clip::Seeking,
     crop::Crop,
     player::LOOSE_SEEK_SECONDS,
-    probe::{start_error, tool_command, tool_path},
+    probe::{INPUT_OPTIONS, start_error, tool_command, tool_path},
     settings::{Codec, Container, Job, lower_bitrate},
 };
 
@@ -453,6 +453,7 @@ fn build_args(job: &Job, route: Route, video_bitrate: Option<f64>, output: &Path
     let mut add = |more: &[&str]| args.extend(more.iter().map(OsString::from));
     add(&["-y", "-nostdin", "-v", "error"]);
     add(&["-progress", "pipe:1", "-nostats"]);
+    add(&INPUT_OPTIONS);
     match route {
         Route::FullGpu => add(&["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]),
         Route::Mixed if job.clip.decoder.is_none() => add(&["-hwaccel", "cuda"]),
@@ -468,8 +469,9 @@ fn build_args(job: &Job, route: Route, video_bitrate: Option<f64>, output: &Path
     if job.has_audio() {
         add(&["-map", "0:a:0?"]);
     }
-    // The source's chapters would not fit the selection.
-    add(&["-map_chapters", "-1"]);
+    // The source's chapters would not fit the selection. Its tags can tell where and with
+    // which phone it was filmed.
+    add(&["-map_chapters", "-1", "-map_metadata", "-1"]);
     add(&["-vf", &video_filters(job, route, &cut)]);
     args.extend(
         timing_args(job, cut.length)
@@ -834,6 +836,7 @@ mod tests {
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         args.join(" ")
             .replace(job.clip.path.to_str().unwrap(), "SRC")
+            .replace(&INPUT_OPTIONS.join(" "), "SAFE")
     }
 
     #[track_caller]
@@ -854,9 +857,9 @@ mod tests {
         let job = job(crop(480, 270, 960, 540), Settings::default());
         assert_eq!(
             args(&job, Route::FullGpu).replace(EVEN, "EVEN,"),
-            "-y -nostdin -v error -progress pipe:1 -nostats \
+            "-y -nostdin -v error -progress pipe:1 -nostats SAFE \
              -hwaccel cuda -hwaccel_output_format cuda -ss 1.995000 -i SRC \
-             -map 0:v:0 -map 0:a:0? -map_chapters -1 \
+             -map 0:v:0 -map 0:a:0? -map_chapters -1 -map_metadata -1 \
              -vf trim=end=3.000000,EVEN,crop=960:540:480:270,\
              scale_cuda=1920:1080:interp_algo=bicubic:passthrough=0:format=yuv420p,setsar=1 \
              -fps_mode vfr -enc_time_base 1000:390000 \
@@ -875,7 +878,7 @@ mod tests {
     fn mixed_and_cpu_commands() {
         let job = job(crop(0, 0, 1080, 1080), Settings::default());
         let rest = "-ss 1.995000 -i SRC -map 0:v:0 -map 0:a:0? -map_chapters -1 \
-                    -vf trim=end=3.000000,EVEN,crop=1080:1080:0:0,\
+                    -map_metadata -1 -vf trim=end=3.000000,EVEN,crop=1080:1080:0:0,\
                     scale=1080:1080:flags=bicubic,setsar=1,format=yuv420p";
         let rest = &rest.replace("EVEN,", EVEN);
         assert_contains(
@@ -1961,6 +1964,39 @@ mod tests {
             String::from_utf8(output).unwrap().lines().count()
         };
         assert_eq!((chapters(&with_chapters), chapters(&target)), (2, 0));
+    }
+
+    #[test]
+    fn the_source_s_tags_are_left_out() {
+        let dir = scratch_dir("tags");
+        let tagged = [
+            "location=+50.0000+014.0000/",
+            "title=PRIVATE",
+            "com.apple.quicktime.make=PRIVATE",
+        ];
+        let clip = Clip::new(64, 64)
+            .args(&["-movflags", "use_metadata_tags"])
+            .args(&tagged.map(|tag| ["-metadata", tag]).concat())
+            .args(&["-metadata:s:v", "handler_name=PRIVATE"])
+            .create(&dir, "phone.mov");
+        let tags = |path: &Path| {
+            let output = run_command(
+                tool_command(&tool_path("ffprobe"))
+                    .args(["-v", "error", "-show_entries", "format_tags:stream_tags"])
+                    .arg(path),
+            );
+            let output = String::from_utf8(output).unwrap();
+            output.matches("PRIVATE").count() + output.matches("+50.0").count()
+        };
+        assert!(tags(&clip) > 3);
+        let mut job = real_job(&clip, crop(0, 0, 64, 64), Settings::default());
+        job.end = 0.5;
+        for container in [Container::Mp4, Container::Mkv] {
+            job.settings = settings(container, Codec::H264);
+            let target = dir.join(format!("out.{}", container.extension()));
+            export(&job, Route::Cpu, &target).unwrap();
+            assert_eq!(tags(&target), 0, "{container:?}");
+        }
     }
 
     /// The colour of the first frame at a point, read like a player does: by the
