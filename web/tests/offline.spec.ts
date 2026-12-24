@@ -285,9 +285,11 @@ test('can be installed', async ({ browserName, site }) => {
     await settle(page);
     const session = await context.newCDPSession(page);
     expect((await session.send('Page.getAppManifest')).errors).toEqual([]);
-    expect((await session.send('Page.getInstallabilityErrors')).installabilityErrors).toEqual([]);
+    const errors = async () => (await session.send('Page.getInstallabilityErrors')).installabilityErrors;
+    expect(await errors()).toEqual([]);
     await page.evaluate(() => document.querySelector('[rel=manifest]')!.remove());
-    expect((await session.send('Page.getInstallabilityErrors')).installabilityErrors).not.toEqual([]);
+    // Chromium notices that a moment later.
+    await expect.poll(errors).not.toEqual([]);
   } finally {
     await context.close();
     rmSync(profile, { recursive: true });
