@@ -203,14 +203,15 @@ const CLIPS: Record<string, Make> = {
   ],
   'untagged.mp4': [...lavfi(QUARTERS), '-t', '0.5', '-vf', 'scale=640:360:out_color_matrix=bt601,setparams=colorspace=unknown', ...X264],
   'hdr.mp4': [
-    ...lavfi(numbered('160x96', 30)), '-t', '0.5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p10le',
+    // Firefox has no decoder for 10-bit H.264.
+    ...lavfi(numbered('160x96', 30)), '-t', '0.5', '-c:v', 'libvpx-vp9', '-lossless', '1', '-pix_fmt', 'yuv420p10le',
     '-colorspace', 'bt2020nc', '-color_primaries', 'bt2020', '-color_trc', 'smpte2084',
   ],
   // The white of a normal picture, 203 cd/m2.
   'hdr-usual.mp4': [
     ...lavfi('testsrc2=size=640x360:rate=30'), '-t', '0.5',
     '-vf', 'format=gbrp,zscale=pin=bt709:tin=bt709:p=bt2020:t=smpte2084:m=bt2020nc:r=tv:npl=203,format=yuv420p10le',
-    '-c:v', 'libx264', '-crf', '10', '-colorspace', 'bt2020nc', '-color_primaries', 'bt2020', '-color_trc', 'smpte2084',
+    '-c:v', 'libvpx-vp9', '-crf', '10', '-b:v', '0', '-colorspace', 'bt2020nc', '-color_primaries', 'bt2020', '-color_trc', 'smpte2084',
   ],
   'hdr-turned.mp4': async (made) => ['-display_rotation', '180', '-i', await made('hdr.mp4'), '-c', 'copy'],
   'interlaced.ts': [

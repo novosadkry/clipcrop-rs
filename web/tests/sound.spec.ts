@@ -20,6 +20,8 @@ async function record(page: Page, from: number, milliseconds: number): Promise<n
     spy.pieces = [];
     clipcropEngine.setPaused(false);
   });
+  // Firefox needs more than half a second to start the sound.
+  await page.waitForFunction(() => spy.pieces.length > 0);
   await page.waitForTimeout(milliseconds);
   const { gaps, channels } = await page.evaluate(() => {
     clipcropEngine.setPaused(true);

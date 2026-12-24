@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
+import type { Made } from '../src/exporter.ts';
 import type { Order } from '../src/messages.ts';
 import { clip, DIGITS } from './clips.ts';
 import { drop, start } from './app.ts';
@@ -30,7 +31,7 @@ export async function save(page: Page, wanted: Partial<Order>, name: string): Pr
 }
 
 /** Exports the open clip without a download. Returns nothing if it is cancelled. */
-export function convert(page: Page, wanted: Partial<Order>): Promise<{ bytes: number; bitrate: number | null; warning: string | null } | undefined> {
+export function convert(page: Page, wanted: Partial<Order>): Promise<Made | undefined> {
   return page.evaluate(async (wanted) => {
     const info = globalThis.spy.infos.at(-1)!;
     const order: Order = {

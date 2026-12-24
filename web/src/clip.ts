@@ -45,6 +45,7 @@ interface Draw {
   isGuess: boolean;
 }
 
+const IS_FIREFOX = navigator.userAgent.includes('Firefox');
 const DESKTOP = 'The ClipCrop app for Windows can.';
 /** How many packets at the end are worth reading. As in `src/probe.rs`. */
 const MOST_PACKETS = 3000;
@@ -303,6 +304,30 @@ async function rebuild(frame: VideoFrame): Promise<VideoFrame> {
 }
 
 /**
+ * Firefox draws a picture without its transparency. This makes a canvas with it. Closes
+ * the frame.
+ */
+async function withAlpha(frame: VideoFrame): Promise<OffscreenCanvas> {
+  const { width, height } = frame.visibleRect!;
+  const bytes = new Uint8Array(frame.allocationSize());
+  const planes = await frame.copyTo(bytes);
+  // Alone in the last plane, or in every fourth byte of the only one.
+  const [plane, step, first] = planes.length === 4 ? [planes[3]!, 1, 0] : [planes[0]!, 4, 3];
+  const mask = new ImageData(width, height);
+  for (let y = 0, at = 3; y < height; y++) {
+    const row = plane.offset + y * plane.stride + first;
+    for (let x = 0; x < width; x++, at += 4) mask.data[at] = bytes[row + x * step]!;
+  }
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext('2d')!;
+  context.putImageData(mask, 0, 0);
+  context.globalCompositeOperation = 'source-in';
+  context.drawImage(frame, 0, 0, width, height);
+  frame.close();
+  return canvas;
+}
+
+/**
  * The picture as it is to be shown. Closes the sample. One that needs no change stays
  * as the decoder made it, which is the fastest.
  */
@@ -322,7 +347,7 @@ export class Painter {
     const { width, height } = sample.visibleRect;
     sample.close();
     const { needed, isGuess, crop, rotation, mirrored, ...shown } = this.#draw;
-    if (isGuess && navigator.userAgent.includes('Firefox')) stored = await rebuild(stored);
+    if (isGuess && IS_FIREFOX) stored = await rebuild(stored);
     // In a recording of a window that was resized, some pictures have another size.
     if (!needed && width === shown.width && height === shown.height) return stored;
 
@@ -335,11 +360,16 @@ export class Painter {
     if (mirrored) context.scale(-1, 1);
     context.rotate((rotation * Math.PI) / 180);
     const area = crop ?? { x: 0, y: 0, w: width, h: height };
-    // A canvas measures a frame in square pixels.
-    const [right, down] = [stored.displayWidth / width, stored.displayHeight / height];
     const [w, h] = rotation % 180 === 0 ? [shown.width, shown.height] : [shown.height, shown.width];
-    context.drawImage(stored, area.x * right, area.y * down, area.w * right, area.h * down, -w / 2, -h / 2, w, h);
-    stored.close();
+    const target = [-w / 2, -h / 2, w, h] as const;
+    if (IS_FIREFOX && ['I420A', 'BGRA', 'RGBA'].includes(stored.format!)) {
+      context.drawImage(await withAlpha(stored), area.x, area.y, area.w, area.h, ...target);
+    } else {
+      // A canvas measures a frame in square pixels.
+      const [right, down] = [stored.displayWidth / width, stored.displayHeight / height];
+      context.drawImage(stored, area.x * right, area.y * down, area.w * right, area.h * down, ...target);
+      stored.close();
+    }
     return new VideoFrame(context.canvas, { timestamp });
   }
 }

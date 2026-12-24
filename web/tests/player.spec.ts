@@ -244,7 +244,8 @@ test('plays on after a step if asked to', async ({ page }) => {
     clipcropEngine.step(true, false);
     clipcropEngine.setPaused(false);
   });
-  const shown = await watch(page, 800);
+  // Firefox needs more than half a second to start the sound.
+  const shown = await watch(page, 1500);
   expect(shown[0]).toBeLessThan(34);
   expect(shown.at(-1)).toBeGreaterThan(40);
 });

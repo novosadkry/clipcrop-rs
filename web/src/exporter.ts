@@ -17,6 +17,14 @@ const TYPES: Record<Container, string> = {
   gif: 'image/gif',
 };
 
+/** What the app gets to know about a file. The rest is as in `ExportReply`. */
+export interface Made {
+  bytes: number;
+  bitrate: number | null;
+  power: number;
+  warning: string | null;
+}
+
 /** An export that is complete. */
 interface Result {
   claim: Claim;
@@ -50,7 +58,7 @@ export class Exporter {
   }
 
   /** Returns nothing if the export was cancelled. */
-  async export(order: Order, file: File): Promise<{ bytes: number; bitrate: number | null; warning: string | null } | undefined> {
+  async export(order: Order, file: File): Promise<Made | undefined> {
     this.progress = NOTHING;
     // Something from the last export can still be on the screen.
     this.#changed();
@@ -64,14 +72,14 @@ export class Exporter {
       target = await claim();
       const answer = await this.#ask({ type: 'export', order, file, name: target.name }, signal, title);
       if (answer?.type !== 'done') return undefined;
-      const { front, bitrate, warning } = answer;
+      const { front, bitrate, power, warning } = answer;
       const stored = await target.file();
       // This only describes the parts, and copies nothing.
       const parts = front ? [stored.slice(0, front.head), front.index, stored.slice(front.head, front.tail)] : [stored];
       const blob = new Blob(parts, { type: TYPES[order.container] });
       this.#result = { claim: target, url: URL.createObjectURL(blob), taken: -Infinity };
       target = null;
-      return { bytes: blob.size, bitrate, warning };
+      return { bytes: blob.size, bitrate, power, warning };
     } finally {
       this.#running = null;
       document.title = title;

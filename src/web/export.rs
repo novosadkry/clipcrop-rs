@@ -183,6 +183,8 @@ struct Made {
     bytes: f64,
     /// What the encoder was asked for. It can be less than the order says.
     bitrate: Option<f64>,
+    /// By which power of the excess to lower that for a smaller file.
+    power: f64,
     warning: Option<String>,
 }
 
@@ -212,7 +214,9 @@ pub async fn run(job: &Job, target: &Path, second_try: &Cell<bool>) -> Result<Sa
             });
             break made;
         }
-        bitrate = made.bitrate.map(|rate| lower_bitrate(rate, excess));
+        bitrate = made
+            .bitrate
+            .map(|rate| lower_bitrate(rate, excess.powf(made.power)));
     };
     files::download(target).map_err(failed)?;
     Ok(Saved {

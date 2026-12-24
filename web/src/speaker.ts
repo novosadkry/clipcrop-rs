@@ -165,7 +165,8 @@ export class Speaker {
         if (run.isJoining || this.#where() - run.next / this.#rate > 0.02) {
           // Playback goes on without sound. Join it where it is once this is heard.
           run.isJoining = true;
-          const audible = this.#audible(performance.now()) ?? context.currentTime;
+          const audible = await this.#settle(context);
+          if (isOver()) return;
           run.base = Math.round((audible - this.#where()) * this.#rate);
           run.next = run.first = Math.round((context.currentTime + 0.1) * this.#rate) - run.base;
           continue;
@@ -185,6 +186,16 @@ export class Speaker {
     const isRunning = () => context.state === 'running';
     if (!isRunning()) await context.resume().catch(() => {});
     return isRunning();
+  }
+
+  /** The same as `#audible` now. A device that just started does not know its delay yet. */
+  async #settle(context: AudioContext): Promise<number> {
+    for (let i = 0; i < 20; i++) {
+      const audible = this.#audible(performance.now());
+      if (audible !== null) return audible;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return context.currentTime;
   }
 
   #schedule(context: AudioContext, run: Run, channels: Float32Array<ArrayBuffer>[], count: number): void {

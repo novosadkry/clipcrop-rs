@@ -111,8 +111,9 @@ test('ignores cover art', async ({ page }) => {
   expect((await openPaused(page, 'cover.mp4')).width).toBe(320);
 });
 
-test('knows an HDR clip', async ({ page }) => {
+test('knows an HDR clip', async ({ page, browserName }) => {
   expect((await openPaused(page, 'hdr.mp4')).hdr).toBe(true);
+  expect(await page.evaluate(() => spy.errors.length)).toBe(browserName === 'firefox' ? 1 : 0);
   expect((await openPaused(page, 'plain.mp4')).hdr).toBe(false);
 });
 

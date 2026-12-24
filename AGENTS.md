@@ -16,6 +16,7 @@ Read [SPEC.md](SPEC.md) before writing code. It defines behaviour, architecture,
 
 - W3: implemented. The owner still has to run `npm run test:owner` on their PC, compare size and look of an export with the desktop app, and try an export above 4 GB.
 - W4: implemented. The owner still has to run `npm run test:owner` again, and look at a GIF of a real clip in a browser, a chat program and the Windows photo app.
+- W5: implemented. The tests pass in the nightly build of Firefox 164 in the cloud. The owner still has to check playback with sound, pasting a file and an export in Firefox on their PC. Safari is untested.
 
 Update this section when a milestone is done.
 
@@ -66,6 +67,13 @@ On Windows, `npm run test:owner` runs the export tests in the installed Chrome a
 ```
 cd web
 ..\scripts\with-vendor.cmd npm run test:owner
+```
+
+`npm run test:firefox` runs all tests in Firefox. It needs version 164 and a sound device. Until 164 is released, that is Firefox Nightly:
+
+```
+$env:FIREFOX = "C:\Program Files\Firefox Nightly\firefox.exe"
+..\scripts\with-vendor.cmd npm run test:firefox
 ```
 
 To check that Windows code compiles from Linux: `rustup target add x86_64-pc-windows-msvc`, then `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`.

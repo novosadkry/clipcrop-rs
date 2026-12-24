@@ -344,7 +344,7 @@ Same layout, shortcuts, crop box, both views, trim and loop as on the desktop.
 | | Chrome, Edge | Firefox 164+ | Safari (untested) |
 |---|---|---|---|
 | Open by dialog, drop, Ctrl+V | yes | yes | expected |
-| Edit, play, export | yes | yes, slower | expected |
+| Edit, play, export | yes | yes, slower; HDR is too pale | expected |
 | HEVC clips | with a suitable GPU | not on Windows | expected |
 | Quality slider | constant quality | mapped to a bitrate | mapped to a bitrate |
 | Install as an app, "Open with" in Explorer | yes | no | no |
@@ -392,6 +392,8 @@ The rules are those of the desktop player in section 2. What is different in a b
 - **Trouble with a decoder.** If the graphics card fails, the software decoder takes over at the same picture. Without one, as for HEVC, the graphics card gets a second try. Damaged parts are left out up to the next keyframe, and then the graphics card goes on. None of this needs the user.
 - **Odd clips.** Rotated, mirrored, cropped, transparent and HDR clips, those with oblong pixels, and pictures of another size than the first one are drawn into a canvas first. All others go to the graphics card as they are. Mediabunny does not report the crop and the exact pixel shape of a file, or sound in a transport stream that it does not know, so `container.ts` reads them.
 - **A hidden page** pauses.
+- **Firefox.** It draws a clip that names no colours, and a transparent one, in its own way. `clip.ts` corrects both.
+- **Workers in Firefox.** **Measured** with nothing else going on: it can lock up for good when a worker starts another one, in version 162 once in 2 to 60 starts and in 164 once in 1000 to 4000. Both libraries from Mediabunny do that, for transparent clips and for AAC. So `inline.ts` runs their scripts in the same thread there.
 
 Limits of the playback:
 
@@ -411,18 +413,21 @@ Playback pauses, and `export.worker.ts` makes the file. The page starts a worker
 - **Quality.** The slider has the values of `-cq` and `-crf`. For H.264 and HEVC the quantizer is 5 more, for AV1 and VP9 four times the value. This was **measured** with x264 and software encoders. How close NVENC comes to the desktop app in a browser is **unverified**.
 - **Bitrate in place of a quality.** H.264 in software knows no quality. So 12 pictures at each of three places are encoded without a limit first, and the bitrate follows from their size. **Measured** on four clips: usually within 1 dB of x264, at most 2.3 dB below.
 - **Bitrates in Chromium.** For encoders of Windows it calculates with 32 bits, so `withoutOverflow` lowers a bitrate that would not fit: by 10 % at most, or to 64 Mbit/s at 60 fps if it is higher. Its own H.264 encoder counts 60 fps at most and gets a lower bitrate for more. Some graphics cards name 30 fps as their limit and can do more. They are told 30 fps and get as many bits for each picture.
-- **Pauses.** With a target size, clips that leave out pictures get the average rate of the selection. The encoder is told that all pictures are equally long, because libaom shares the bits by their length: **measured** on a clip with bursts and pauses, it used 27 % of the size before and 90 % after that.
+- **Pauses.** With a target size, clips that leave out pictures get the average rate of the selection. The encoder is told that all pictures are equally long, because libaom shares the bits by their length: **measured** on a clip with bursts and pauses at four bitrates, it used 36 to 42 % of the bitrate before and 96 to 120 % after that.
 - **Keyframes** are 4 s apart.
 - **Sound.** AAC with 44100 Hz if the clip has that, otherwise with 48000 Hz. 192 kbit/s, 96 kbit/s for one channel, 128 kbit/s with a target size. Clips with more channels are mixed down to two. The browser's encoder has to pass a test, otherwise the one of `@mediabunny/aac-encoder` is loaded. That one can hang with other bitrates, so an export stops with a message after 20 s without progress.
 - **MP4.** The unit of time is 1/360000 s, in which all usual frame rates are exact. The index is written at the end. The download gets it at the front, without a copy of the file.
 - **MKV and WebM.** Times are rounded to 1 ms. WebM has Opus with 48000 Hz and 128 kbit/s.
 - **GIF.** The clip is read twice, because one palette has to fit all pictures. `gif.ts` chooses 255 colours by how different they look, dithers in the same pattern as the desktop, and stores only what changed. Colours that the palette nearly has get no dither. A picture that comes too soon for a GIF is shown a little later, and left out only if the next one is due by then. `gifenc` compresses. **Measured** on six clips: 0.75 to 1.0 of the size of the desktop's GIF, and at least as similar to the source.
-- **Target size.** The bitrate comes from the size, as in section 4. If the file is too large, there is a second try with a lower bitrate than the encoder really got, and a warning if that is not enough. Browsers limit how coarse a picture can get, so a very small size for a large picture is not reached.
+- **Target size.** The bitrate comes from the size, as in section 4. If the file is too large, there is a second try with a lower bitrate than the encoder really got, and a warning if that is not enough. AV1 files of Firefox shrink less than in proportion, so there the second try goes further down. Browsers limit how coarse a picture can get, so a very small size for a large picture is not reached.
 
 Limits of the export:
 
+- Firefox before version 164 stores H.264 with wrong times. There the app refuses H.264 and asks for an update. The other formats work, but small clips that name no colours get slightly wrong ones. Version 162 also stopped answering twice in about 250 openings of a clip, for a reason that is unknown. Version 164 never did.
+- Firefox has no constant quality. **Measured**, its AV1 files get up to twice as large as the bitrate says, so an export with a target size often needs the second try. That one can stay a third below the size.
+- Firefox does not convert the colours of HDR clips, so they are too pale in the preview and in exports. The app says so.
 - The colours are always BT.709, also if the clip has others.
-- `npm run test:owner` tests exports in the installed Chrome and Edge.
+- `npm run test:owner` tests exports in the installed Chrome and Edge, and `npm run test:firefox` runs all tests in the installed Firefox.
 
 Dependencies:
 
@@ -439,5 +444,5 @@ Finish and commit each before starting the next.
 - **W2, playback and editing** in Chrome and Edge. *Done when* browser tests hit the exact numbered frame after seeks, steps and loops, for B-frames, variable frame rate, MKV and TS; rotated, mirrored, oblong-pixel, container-cropped and transparent clips, and clips with two sound tracks, show the right picture and track or are refused with a message; shortcuts work before the first click; and the owner confirms smooth playback with sound, and opening by dialog, drop and Ctrl+V.
 - **W3, MP4 export** in Chrome and Edge. *Done when* exports have exactly the selected frames, match an FFmpeg reference crop at SSIM 0.95, keep the colours of untagged and HDR clips close to section 4, and leave the source's checksum unchanged and nothing behind after a cancel or a closed tab; too little storage and closing the page are met with a warning; and the owner has run the export tests in installed Chrome and Edge, including HEVC and a file above 4 GB.
 - **W4, WebM, MKV, GIF and target size.** *Done when* every offered pair is checked with ffprobe, GIFs pass the desktop's tests for similarity and frame times, a target size is met or the user is told, and the owner has repeated the export tests.
-- **W5, Firefox, and Safari as far as possible.** Firefox mislabels RGB input, so it needs its own colour conversion. MP4 export needs Firefox 164, which fixes two H.264 bugs, and older versions are asked to update. *Done when* the tests of W2 to W4 pass in Firefox, on the owner's PC where the cloud's Firefox lacks codecs. Safari is labelled untested.
+- **W5, Firefox, and Safari as far as possible.** H.264 export needs Firefox 164, which fixes two bugs, and older versions are asked to update. *Done when* the tests of W2 to W4 pass in Firefox, apart from the limits above, on the owner's PC where the cloud's Firefox lacks codecs. Safari is labelled untested.
 - **W6, install and publish.** Also a page with the licences and links to the sources of everything the site serves, and a part about the web version in the README. *Done when* both exist, the app starts and exports offline from a subfolder, a new version replaces the old one after one restart and never during an export, no request leaves the site, and the owner has opened a clip from Explorer.

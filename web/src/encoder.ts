@@ -19,6 +19,8 @@ export interface Encoding {
   options: VideoEncoderEncodeOptions;
   /** Bits per second of the export, unless the encoder follows a quality. */
   bitrate: number | null;
+  /** By which power of the excess to lower it if the file gets too large. */
+  power: number;
 }
 
 export class PictureEncoder {

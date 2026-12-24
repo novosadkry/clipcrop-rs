@@ -132,12 +132,14 @@ export type ExportReply =
   /**
    * The file is complete and closed. `front` is for an MP4: the index from the end, ready to
    * be put after the first `head` bytes, and where it was. `bitrate` is what the encoder was
-   * asked for, which can be less than the order says.
+   * asked for, which can be less than the order says. If the file is too large, the next try
+   * has to lower it by the excess to this `power`.
    */
   | {
       type: 'done';
       front: { head: number; tail: number; index: Uint8Array<ArrayBuffer> } | null;
       bitrate: number | null;
+      power: number;
       warning: string | null;
     }
   | { type: 'failed'; error: string };

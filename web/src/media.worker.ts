@@ -1,4 +1,5 @@
 // Opens and decodes clips, away from the thread that draws the interface.
+import './inline.ts';
 import { InputDisposedError } from 'mediabunny';
 import { openClip, Refusal, type Clip } from './clip.ts';
 import type { Reply, Request } from './messages.ts';
@@ -35,7 +36,8 @@ function explain(error: unknown, unreadable: string): string {
       : 'this browser cannot play this video on this PC. It may be too large for the graphics card.';
   }
   const text = error instanceof Error ? error.message : String(error);
-  if (/network error|could not be read|not be found/i.test(text)) return unreadable;
+  // The first ones are Chromium's words, and the last one is Firefox's.
+  if (/network error|could not be read|not be found|error in input stream/i.test(text)) return unreadable;
   return text;
 }
 

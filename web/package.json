@@ -9,7 +9,8 @@
     "build": "npm run wasm && npm run check && vite build && node licenses.mjs",
     "dev": "npm run wasm -- --dev && vite",
     "test": "playwright test --trace off",
-    "test:owner": "playwright test --trace off --config playwright.owner.config.ts"
+    "test:owner": "playwright test --trace off --config playwright.owner.config.ts",
+    "test:firefox": "playwright test --trace off --config playwright.firefox.config.ts"
   },
   "dependencies": {
     "@mediabunny/aac-encoder": "1.66.8",

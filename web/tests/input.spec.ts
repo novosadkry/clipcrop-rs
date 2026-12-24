@@ -119,7 +119,9 @@ test('opens a pasted file', async ({ page }) => {
         const clipboardData = new DataTransfer();
         const bytes = await (await fetch(`data:application/octet-stream;base64,${data}`)).blob();
         clipboardData.items.add(new File([bytes], name!));
-        const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true });
+        const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+        // Firefox ignores it among the options.
+        Object.defineProperty(event, 'clipboardData', { value: clipboardData });
         (document.activeElement ?? document.body).dispatchEvent(event);
         return event.defaultPrevented;
       },
@@ -141,7 +143,8 @@ test('explains pasted text', async ({ page }) => {
   await page.evaluate(() => {
     const clipboardData = new DataTransfer();
     clipboardData.setData('text/plain', 'Not a file');
-    const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true });
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: clipboardData });
     (document.activeElement ?? document.body).dispatchEvent(event);
   });
   await frames(page);

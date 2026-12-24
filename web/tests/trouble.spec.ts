@@ -59,6 +59,8 @@ const difference = (page: Page) =>
   });
 
 async function expectTogether(page: Page): Promise<void> {
+  // Firefox needs a while for a new device.
+  await page.waitForFunction(() => spy.pieces.some(({ start }) => spy.heard() > start), null, { timeout: 3000 });
   const { middle, count } = await difference(page);
   expect(count).toBeGreaterThan(10);
   expect(Math.abs(middle), `${middle} s`).toBeLessThan(0.06);

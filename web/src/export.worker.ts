@@ -1,6 +1,7 @@
 // Makes one export: decodes, crops and scales, encodes, and writes the file into the
 // browser's private storage. The page starts one worker for each export and stops it to
 // cancel, so nothing here cleans up after that.
+import './inline.ts';
 import {
   EncodedPacketSink,
   MkvOutputFormat,
@@ -17,7 +18,7 @@ import { EncoderFailure, PictureEncoder, type Encoding } from './encoder.ts';
 import { indexForFront } from './front.ts';
 import { Colours, GifWriter, showAt } from './gif.ts';
 import type { ExportReply, ExportRequest, Order } from './messages.ts';
-import { encodeFew, encodings, refuse, tryEncoders } from './quality.ts';
+import { checkBrowser, encodeFew, encodings, refuse, tryEncoders } from './quality.ts';
 import { Reading } from './reading.ts';
 import { Renderer } from './render.ts';
 import { Soundtrack } from './soundtrack.ts';
@@ -89,6 +90,7 @@ async function run({ order, file, name }: Extract<ExportRequest, { type: 'export
 /** Begins again with another encoder if one fails, which can happen late. */
 async function tryAll(work: Export): Promise<Done> {
   if (work.order.container === 'gif') return work.writeGif();
+  checkBrowser(work.order.codec);
   let failure: EncoderFailure | null = null;
   const average = await work.averageRate();
   for await (const encoding of encodings(work.order, work.fps, average, () => work.measure())) {
@@ -189,7 +191,7 @@ class Export {
     } finally {
       encoder.close();
     }
-    return { type: 'done', front, bitrate, warning: reading.hasSkipped ? DAMAGED : null };
+    return { type: 'done', front, bitrate, power: encoding.power, warning: reading.hasSkipped ? DAMAGED : null };
   }
 
   /** Reads the clip twice, because one palette has to fit all pictures. */
@@ -230,7 +232,7 @@ class Export {
     });
     await read(true, (time) => writer.add(pixels, time));
     writer.finish(length);
-    return { type: 'done', front: null, bitrate: null, warning: isDamaged ? DAMAGED : null };
+    return { type: 'done', front: null, bitrate: null, power: 1, warning: isDamaged ? DAMAGED : null };
   }
 
   /** With a target size it matters how many pictures share the bits. */

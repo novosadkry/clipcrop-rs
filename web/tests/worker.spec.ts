@@ -21,9 +21,10 @@ for (const name of [
 ]) {
   test(`keeps sound in its place after a gap in ${name}`, async ({ page }) => {
       const whole = await decode(page, clip(name), { sound: [0, 6] });
-    // Some files begin with the silence that the encoder added.
+    // Some files begin with the silence that the encoder added. Firefox leaves 12 ms of
+    // that in Vorbis.
     const at = (time: number) => time + whole.info.firstFrame;
-    expectTimes(whole.bursts, BURSTS.map(at).filter((time) => time < 5.9), 0.012);
+    expectTimes(whole.bursts, BURSTS.map(at).filter((time) => time < 5.9), 0.0125);
 
     const heard = (time: number) => time < 0.9 || time > 3.1;
     const gap = await decode(page, clip(`gap-${name}`), { sound: [0, 6] });

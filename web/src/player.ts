@@ -155,20 +155,24 @@ export class Player {
     this.#speaker?.close();
     this.#speaker = null;
     this.#media.load(path);
-    this.#error = null;
     this.#shown = null;
     this.#frame = 1 / info.fps;
     this.#loop = { start: 0, end: info.duration };
+    const notices: string[] = [];
     if (info.sound) {
       try {
         this.#speaker = new Speaker(info.sound.rate, (parts) => this.#media.sound(parts));
       } catch {
-        this.#error = 'This browser cannot play the sound of this video.';
+        notices.push('This browser cannot play the sound of this video.');
       }
     }
     if (info.silent) {
-      this.#error = `ClipCrop cannot play the ${info.silent} sound of this video in a browser, so it is silent here. The ClipCrop app for Windows can.`;
+      notices.push(`ClipCrop cannot play the ${info.silent} sound of this video in a browser, so it is silent here. The ClipCrop app for Windows can.`);
     }
+    if (info.hdr && navigator.userAgent.includes('Firefox')) {
+      notices.push('Firefox makes the colours of HDR videos too pale, also in exports. Use Chrome, Edge or the ClipCrop app for Windows.');
+    }
+    this.#error = notices.join(' ') || null;
     this.#isPaused = false;
     this.seek(0, true);
   }

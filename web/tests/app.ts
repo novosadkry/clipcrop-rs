@@ -160,7 +160,8 @@ export async function open(page: Page, path: string): Promise<Info> {
   await drop(page, path);
   await page.waitForFunction(() => spy.errors.length > 0 || (spy.isLoaded && spy.shown.length > 0));
   const { infos, errors } = await page.evaluate(() => globalThis.spy);
-  expect(errors).toEqual([]);
+  // Firefox cannot convert the colours of HDR clips.
+  expect(errors.filter((error) => !error.startsWith('Firefox makes the colours of HDR videos too pale'))).toEqual([]);
   return infos[0]!;
 }
 

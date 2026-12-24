@@ -45,6 +45,20 @@ export async function tryEncoders(): Promise<[Container, Codec][]> {
   return [...PAIRS.filter(([, codec]) => works[codecs.indexOf(codec)]), ['gif', 'gif']];
 }
 
+/** The version of Firefox, or 0 in other browsers. */
+const FIREFOX = Number(/Firefox\/(\d+)/.exec(navigator.userAgent)?.[1] ?? 0);
+/** With less bitrate, its AV1 files shrink less than in proportion. Measured. */
+const FIREFOX_AV1_POWER = 1.5;
+/** Older ones store H.264 with wrong times and a wrong description. */
+const FIRST_FIREFOX = 164;
+
+/** Refuses what the browser makes wrong without saying so. */
+export function checkBrowser(codec: Codec): void {
+  if (codec === 'avc' && FIREFOX && FIREFOX < FIRST_FIREFOX) {
+    throw new Error(`Firefox makes correct H.264 videos only from version ${FIRST_FIREFOX} on. Update Firefox or choose another codec.`);
+  }
+}
+
 /** Why there is no encoder at all for an export. */
 export function refuse({ codec, width, height }: Pick<Order, 'codec' | 'width' | 'height'>): Error {
   const name = NAMES[codec as VideoCodec];
@@ -85,7 +99,7 @@ export async function* encodings(
       for (const framerate of isHardware && fps > 30 ? [fps, 30] : [fps]) {
         const config: VideoEncoderConfig = { ...base, framerate, bitrateMode: 'quantizer' };
         if (!(await keepsQuality(config, codec))) continue;
-        yield { codec, config, options, bitrate: null };
+        yield { codec, config, options, bitrate: null, power: 1 };
         break;
       }
     }
@@ -93,6 +107,7 @@ export async function* encodings(
     const measured = isOpenH264 && order.bitrate === null ? await measure() : null;
     const bitrate = Math.round(order.bitrate ?? guessBitrate(codec, quality, width, height, fps, measured));
     const most = isOpenH264 ? OPENH264_FPS : Infinity;
+    const power = codec === 'av1' && FIREFOX ? FIREFOX_AV1_POWER : 1;
     for (const framerate of isHardware && average > 30 ? [average, 30] : [Math.min(average, most)]) {
       // An encoder shares the bits of a second among so many pictures, however many there are.
       const factor = framerate / average;
@@ -105,7 +120,7 @@ export async function* encodings(
         bitrate: Math.round(lowered),
       };
       if (!(await works(config))) continue;
-      yield { codec, config, options: {}, bitrate: lowered / factor };
+      yield { codec, config, options: {}, bitrate: lowered / factor, power };
       break;
     }
   }
