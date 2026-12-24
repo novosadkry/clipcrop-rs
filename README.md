@@ -67,7 +67,7 @@ The Windows app can do more:
 - It exports MOV with ProRes, and 10-bit HDR.
 - It uses NVIDIA cards to export faster.
 
-An export arrives as a normal download. It needs its size twice on your disk: the second copy is deleted when you export again or open ClipCrop the next time.
+An export arrives as a normal download. It needs its size twice on your disk: the second copy is deleted when you export again or open ClipCrop the next time, and mostly already when you close the tab.
 
 Automatic tests check it in Chromium and in a preview of Firefox 164, without a graphics card. How it runs on real PCs still has to be confirmed.
 
@@ -88,6 +88,7 @@ docker run -d --restart unless-stopped -p 80:80 -p 443:443 -e DOMAIN=clips.examp
 Behind a proxy that does HTTPS, as in Coolify, Dokploy or Railway, leave out `DOMAIN` and use port 80. To try it on your own PC, use `docker run --rm -p 8080:80 clipcrop` and open http://localhost:8080.
 
 - **It needs HTTPS**, except on `localhost`. Browsers block video decoding, private storage and offline use without it.
+- **The name of your server then only works with HTTPS.** With `DOMAIN`, Caddy tells browsers to use nothing else for that name for a year. So another service under the same name needs HTTPS too.
 - **Nothing may change the files on their way**, for example to shrink pages or insert scripts. The app checks them and would no longer work offline or get new versions.
 
 ## Build it

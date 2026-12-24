@@ -49,6 +49,11 @@ export class Exporter {
     addEventListener('beforeunload', (event) => {
       if (this.#running || performance.now() < (this.#result?.taken ?? -Infinity) + LEAVE) event.preventDefault();
     });
+    // Other sites of the same GitHub account could read it for as long as it is there.
+    addEventListener('pagehide', ({ persisted }) => {
+      const result = this.#result;
+      if (result && !persisted && performance.now() > result.taken + HAND_OVER) result.claim.drop();
+    });
   }
 
   get isRunning(): boolean {

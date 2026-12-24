@@ -1,9 +1,12 @@
 import { defineConfig } from 'vite';
+import { POLICY } from './src/policy.ts';
 
 export default defineConfig({
   // GitHub Pages serves the site from a subfolder.
   base: './',
   worker: { format: 'es' },
+  // So the tests run under it too.
+  preview: { headers: { 'Content-Security-Policy': POLICY } },
   build: {
     target: 'esnext',
     assetsInlineLimit: 0,

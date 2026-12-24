@@ -359,11 +359,11 @@ Left to the desktop app, and the web app says so:
 
 ### Saving
 
-An export goes to the browser's private storage and then arrives as a normal download. The stored copy is deleted when the next export starts or the app starts again. A Web Lock per file keeps a second tab from deleting a running export.
+An export goes to the browser's private storage and then arrives as a normal download. The stored copy is deleted when the next export starts or the app starts again, and mostly already when the tab is closed. A Web Lock per file keeps a second tab from deleting a running export.
 
 - Until then "Download again" repeats the download. A page does not learn what became of one: Chrome asks before the second download without a click in between, and never again if the user says no. So the app says "Finished" and not "Saved".
 - No file name in the private storage is used twice, and a file stays for at least 10 s after its download began. Chrome copies the file, and shows a copy that was cut off as complete.
-- All Pages sites of one owner share private storage, caches and locks. So every name starts with ClipCrop's own prefix, and the app deletes nothing without it.
+- All Pages sites of one owner share private storage, caches and locks. So every name starts with ClipCrop's own prefix, and the app deletes nothing without it. But another site of the same owner can read an export for as long as it is stored, and change what is stored for offline use. The first is why closing the tab deletes the export. That is not certain: it fails if the whole browser is closed, or within 10 s after the download began, and in Firefox it failed in up to half of the tests, because the page ends too early. Only a domain of its own prevents both.
 - A large export needs its space twice, once in the private storage and once as the download. Firefox limits that storage to about 10 GB, and a private window has little or none. Browsers do not tell how much room there is, and Chrome's `estimate()` makes a number up. So the worker makes the file twice as large as it will be, for a moment, and the app warns if that fails: at the start if there is a target size, otherwise after 5 % and each time that doubles.
 - The browser asks before it closes the page during an export. The page's title shows the progress, which also keeps browsers from unloading the page in the background.
 
@@ -435,6 +435,10 @@ Limits of the export:
 - `offline.mjs` writes the list of files with a hash of each into it, as the last step of the build. If a file does not fit, the new version is not kept. While GitHub publishes, old and new files can be mixed.
 - A new version is loaded in the background. A bar above the app offers a restart. It takes over then, or when all pages of the app were closed, but not during an export or while another tab is open. The bar also comes if the old version cannot start, or nobody would get the version that repairs it.
 - The caches begin with `clipcrop-`, and the app deletes no others.
+- Each file is checked against its hash whenever `sw.ts` hands it out, not only when it is stored. Any script on the origin can change what is stored. **Measured** without the check: code from one bad release, or from another site of the same owner, stayed in the app through all later versions.
+- `policy.ts` is the site's `Content-Security-Policy`. With it no code in a worker, which has the video, can send something to another site, also not a library. The `Caddyfile` sends it with every file. GitHub Pages cannot, so there it only works from the second start on, when `sw.ts` adds it. A `meta` tag would not reach the workers.
+- **If a bad version was ever published:** a repaired one is enough, unless the bad one registered another file as service worker for the same folder. Then publish a script under exactly that name that deletes the caches with our prefix and unregisters itself.
+- **Before the site moves or closes:** installed apps would keep the last version for good, and nobody would be told. So publish a last version some weeks earlier whose `sw.js` calls `skipWaiting()`, deletes these caches and unregisters itself.
 - Installed in Chrome or Edge, the app is offered under "Open with" in Explorer for MP4, M4V, MOV, MKV, WebM, TS, MTS and M2TS. Each file gets its own window.
 - `licenses.html` has the licenses and the sources of everything that the site serves. The start screen links to it. The build fails if a library has no license.
 

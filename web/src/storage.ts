@@ -7,6 +7,8 @@ const NO_STORAGE = 'The browser gives no storage for the file. Private windows o
 export interface Claim {
   name: string;
   file(): Promise<File>;
+  /** Deletes it without a wait, because a page that closes has no time for one. */
+  drop(): void;
   /** Allows others to delete it. */
   release(): void;
 }
@@ -28,13 +30,19 @@ const lockOf = (name: string) => `${FOLDER}/${name}`;
  * the old file.
  */
 export async function claim(): Promise<Claim> {
+  const exports = await folder();
   const name = crypto.randomUUID();
   const release = await new Promise<() => void>((resolve, reject) => {
     navigator.locks
       .request(lockOf(name), () => new Promise<void>((release) => resolve(release)))
       .catch(reject);
   });
-  return { name, release, file: async () => (await (await folder()).getFileHandle(name)).getFile() };
+  return {
+    name,
+    release,
+    file: async () => (await exports.getFileHandle(name)).getFile(),
+    drop: () => void exports.removeEntry(name).catch(() => {}),
+  };
 }
 
 /** Deletes the file of a claim, which nothing uses any more. */

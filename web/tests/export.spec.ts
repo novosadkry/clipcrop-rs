@@ -403,6 +403,23 @@ test.describe('storage', () => {
     await expect.poll(() => stored(other)).toEqual([]);
   });
 
+  test('keeps nothing when the page is left', async ({ page, context, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Firefox ends some pages before they have deleted it.');
+    await load(page, clip('plain.mp4'));
+    const other = await context.newPage();
+    // The app would clean up when it starts.
+    await other.goto('./licenses.html');
+    await save(page, { end: 0.5 }, 'left.mp4');
+    expect((await stored(other)).length).toBe(1);
+    // By then the browser has surely begun with the download.
+    await page.evaluate(() => {
+      const now = performance.now.bind(performance);
+      performance.now = () => now() + 10_000;
+    });
+    await page.close({ runBeforeUnload: true });
+    await expect.poll(() => stored(other)).toEqual([]);
+  });
+
   test('asks before the page is closed during an export', async ({ page }) => {
     await load(page, clip('slow.mp4'));
     // A browser only asks if somebody used the page.

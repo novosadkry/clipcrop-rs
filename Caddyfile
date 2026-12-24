@@ -4,9 +4,23 @@
 	encode
 	file_server
 
-	# These names change with their content.
-	@assets path /assets/*
+	# These names change with their content. A missing file must not be kept, because the
+	# next version can bring it.
+	@assets {
+		path /assets/*
+		file
+	}
 	header @assets Cache-Control "public, max-age=31536000, immutable"
-	@others not path /assets/*
+	@others not {
+		path /assets/*
+		file
+	}
 	header @others Cache-Control no-cache
+
+	# The same text as in web/src/policy.ts, which explains it.
+	header Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob:; img-src 'self'; style-src 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'"
+
+	# Browsers then use only HTTPS for this name. With a proxy in front, that is its decision.
+	@secure protocol https
+	header @secure Strict-Transport-Security max-age=31536000
 }

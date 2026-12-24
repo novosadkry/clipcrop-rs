@@ -1,5 +1,6 @@
 // Keeps the app in the browser, so that it also starts without a network. A new version
 // waits until the page asks for it or all pages are closed.
+import { POLICY } from './policy.ts';
 
 // `offline.mjs` writes these two into the built file.
 declare const VERSION: string;
@@ -9,6 +10,7 @@ declare const FILES: [string, string][];
 /** All sites of one GitHub account share the caches, so every name begins with ours. */
 const PREFIX = 'clipcrop-';
 const CACHE = PREFIX + VERSION;
+const HASHES = new Map(FILES.map(([file, hash]) => [new URL(file, location.href).href, hash]));
 
 const scope = self as unknown as ServiceWorkerScope;
 
@@ -36,7 +38,17 @@ async function takeOver(): Promise<void> {
 }
 
 async function answer(request: Request): Promise<Response> {
-  return (await caches.match(request, { cacheName: CACHE, ignoreSearch: true })) ?? fetch(request);
+  const [address] = request.url.split(/[?#]/);
+  const hash = HASHES.get(address!);
+  const stored = await caches.match(request, { cacheName: CACHE, ignoreSearch: true });
+  if (!hash || !stored) return fetch(request);
+  // Any script on this origin can change what is stored, and so could stay in the app after
+  // a repaired version came out. So check the file, and take no header but its type.
+  const bytes = await stored.arrayBuffer();
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  if (`sha256-${btoa(String.fromCharCode(...digest))}` !== hash) return fetch(request);
+  const type = stored.headers.get('content-type') ?? '';
+  return new Response(bytes, { headers: { 'content-type': type, 'content-security-policy': POLICY } });
 }
 
 /** Replaces the running version, unless other pages still need it. Answers whether it did. */

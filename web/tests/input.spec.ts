@@ -49,7 +49,8 @@ async function seen(page: Page, x: number, y: number): Promise<number[]> {
   };
   const image = (await page.screenshot({ clip: area })) as Uint8Array & { toString(encoding: string): string };
   return page.evaluate(async (image) => {
-    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob());
+    const bytes = Uint8Array.from(atob(image), (letter) => letter.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
     const context = new OffscreenCanvas(1, 1).getContext('2d')!;
     context.drawImage(bitmap, 0, 0);
     return [...context.getImageData(0, 0, 1, 1).data.subarray(0, 3)];
@@ -115,9 +116,9 @@ test('opens a file with the button, or nothing if the dialog is closed', async (
 test('opens a pasted file', async ({ page }) => {
   const paste = (name: string) =>
     page.evaluate(
-      async ([name, data]) => {
+      ([name, data]) => {
         const clipboardData = new DataTransfer();
-        const bytes = await (await fetch(`data:application/octet-stream;base64,${data}`)).blob();
+        const bytes = Uint8Array.from(atob(data!), (letter) => letter.charCodeAt(0));
         clipboardData.items.add(new File([bytes], name!));
         const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
         // Firefox ignores it among the options.

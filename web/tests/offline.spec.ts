@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect, test as base, type Page } from '@playwright/test';
+import { POLICY } from '../src/policy.ts';
 import { SMALL, start, watchEngine } from './app.ts';
 import { clip } from './clips.ts';
 import { convert, load, numbers, save } from './exports.ts';
@@ -194,6 +195,83 @@ test('never keeps half of a new version', async ({ page, site }) => {
   site.choose = () => next;
   await page.reload();
   await expect(bar(page)).toBeVisible();
+});
+
+test('does not use a stored file that somebody changed', async ({ page, site }) => {
+  await start(page, site.address);
+  await settle(page);
+  // As a script of another site on the same origin could do it. Returns how many it changed.
+  const change = () =>
+    page.evaluate(async () => {
+      const names = (await caches.keys()).filter((name) => name.startsWith('clipcrop-'));
+      for (const name of names) {
+        const cache = await caches.open(name);
+        const text = (await (await cache.match('./'))!.text()).replace(/(name="version" content=)"."/, '$1"changed"');
+        await cache.put('./', new Response(text, { headers: { 'content-type': 'text/html' } }));
+        if (!text.includes('changed')) throw new Error('Nothing to change.');
+      }
+      return names.length;
+    });
+  expect(await change()).toBe(1);
+  await page.reload();
+  await watchEngine(page);
+  expect(await version(page)).toBe('a');
+  // Also not in a new version that waits.
+  const next = site.build('b');
+  site.choose = () => next;
+  await page.reload();
+  await watchEngine(page);
+  await expect(bar(page)).toBeVisible();
+  expect(await change()).toBe(2);
+  await Promise.all([page.waitForEvent('load'), bar(page).getByRole('button').click()]);
+  await watchEngine(page);
+  expect(await version(page)).toBe('b');
+  await expect.poll(change).toBe(1);
+});
+
+test('lets no code send something to another site from the second start on', async ({ page, site }) => {
+  await start(page, site.address);
+  await settle(page);
+  const response = await page.reload();
+  expect(response!.headers()['content-security-policy']).toBe(POLICY);
+  // The worker has the video. A server with another port is another site.
+  const other = createServer((_request: unknown, response: any) => {
+    response.setHeader('access-control-allow-origin', '*');
+    response.end('reached');
+  });
+  await new Promise<void>((resolve) => other.listen(0, resolve));
+  const address = `http://localhost:${other.address().port}/`;
+  try {
+    const attempts = await page.evaluate(async (address) => {
+      const send = (address: string) => fetch(address).then((response) => response.text(), () => 'refused');
+      const code = `onmessage = async ({ data }) => postMessage(await (${send})(data))`;
+      const worker = new Worker(URL.createObjectURL(new Blob([code])));
+      const fromWorker = new Promise((resolve) => (worker.onmessage = ({ data }) => resolve(data)));
+      worker.postMessage(address);
+      return [await send(address), await fromWorker];
+    }, address);
+    expect(attempts).toEqual(['refused', 'refused']);
+  } finally {
+    other.closeAllConnections();
+    other.close();
+  }
+});
+
+test('removes a service worker that a bad version left', async ({ page, site }) => {
+  await start(page, site.address);
+  await settle(page);
+  const scopes = () =>
+    page.evaluate(async () => {
+      const all = await navigator.serviceWorker.getRegistrations();
+      return all.map(({ scope }) => new URL(scope).pathname).sort();
+    });
+  await page.evaluate(async () => {
+    // The last one is for something else in a folder of its own.
+    for (const scope of ['./assets/', './a', './other/']) await navigator.serviceWorker.register('./sw.js', { scope });
+  });
+  expect((await scopes()).length).toBe(4);
+  await page.reload();
+  await expect.poll(scopes).toEqual(['/clipcrop-rs/', '/clipcrop-rs/other/']);
 });
 
 test('can be installed', async ({ browserName, site }) => {

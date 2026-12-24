@@ -7,10 +7,15 @@ import { Cut, ticks, type Showing } from '../src/cut.ts';
 import { nameColours } from '../src/encoder.ts';
 import { indexForFront } from '../src/front.ts';
 import { codecString } from '../src/levels.ts';
+import { POLICY } from '../src/policy.ts';
 import { guessBitrate, quantizer, withoutOverflow } from '../src/quality.ts';
 import { mixDown } from '../src/sound.ts';
 import { Timeline, tolerance } from '../src/timeline.ts';
 import { clip } from './clips.ts';
+
+test('own servers send the same policy', () => {
+  expect(readFileSync('../Caddyfile', 'utf8')).toContain(`header Content-Security-Policy "${POLICY}"`);
+});
 
 test('two times of the same picture are close', () => {
   expect(tolerance(1 / 30)).toBe(0.005);
